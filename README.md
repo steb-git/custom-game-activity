@@ -3,7 +3,7 @@
 <img width="310" height="225" alt="image" src="https://github.com/user-attachments/assets/70c6d23b-d518-464e-87f5-459234222012" />
 
  
-*this is your one-shot ticket if you need extra larp rights :P*
+*finally, at last! this is your one-shot ticket if you need extra larp rights :P*
  
 A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
 
