@@ -8,6 +8,8 @@
 A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
 
 
+...best of all, you don't even have to own the game, or own a console for one anymore! 👀
+
  *This is a plugin, requires Discord Phoenix, Sunbird to be installed.*
  
 ---
