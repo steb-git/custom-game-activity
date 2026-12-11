@@ -1,0 +1,63 @@
+# custom-game-activity
+
+<img width="310" height="225" alt="image" src="https://github.com/user-attachments/assets/70c6d23b-d518-464e-87f5-459234222012" />
+
+ 
+*this is your one-shot ticket if you need extra larp rights :P*
+ 
+Show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
+
+
+ *This is a plugin, thus this requires Discord Sunbird to be installed.*
+ 
+---
+ 
+## *b-but what does it even do?*
+ 
+- 🔍 **Find any game in seconds**
+  Type a name like "Halo" or "Minecraft" and the plugin looks it up in Discord's own list of games. Got the wrong one? Just tap **Search** again and it jumps to the next match.
+ 
+- 🆔 **Already know the game's ID? Skip the search**
+  Every game on Discord has an Application ID. If you have one, paste it in and you're good to go.
+ 
+- 🎮 **Show off a console badge**
+  Make it look like you're playing on Xbox, PS5, PS4, Desktop, Android or iOS, so your profile says something like *"Playing on Xbox"*.
+ 
+- ✏️ **Name it whatever you want**
+  Don't like the official title? Swap it for any text you like.
+ 
+- 🎧 **Your other stuff stays put**
+  Your custom status and Spotify won't disappear, and the "time played" counter keeps going instead of starting over.
+ 
+- 💾 **It remembers your pick**
+  Close Discord, open it again, and your game is still there.
+ 
+---
+ 
+## How to use it
+ 
+1. **Turn it on**
+   - Open the plugin settings and flip on **Enable Custom Game Status**.
+ 
+2. **Pick your game**
+   - Type a game name in the search box and tap **Search & Select Game**.
+   - Not the one you wanted? Tap it again to cycle through the other matches.
+   - Or, if you have a Game ID, paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
+ 
+3. **Make it yours (optional)**
+   - Choose a console from **Platform** to show a badge.
+   - Type something into **Custom Title Override** if you want a different name to show.
+ 
+4. **Make it show up**
+   - Press **Save and Reload**, then close the menu.
+   - On the home screen, tap your profile info and change your status: **Online → Idle → Online**.
+   - Prefer Idle or Do Not Disturb? Switch to it after that.
+   - That's it! Your game should now show on your profile. 🎉
+ 
+> **Why the status switch?** Discord only updates your activity when your status changes, so this little shuffle tells it to show your new game right away. Do it again any time you change the game, badge or title.
+ 
+---
+ 
+> [!NOTE]
+> This only changes what other people see on your profile. It doesn't install, launch or run the game.
+ 
