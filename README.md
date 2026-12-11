@@ -10,7 +10,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 
 ...best of all, you don't even have to own the game, or own a console for one anymore! 👀
 
- *This is a plugin, requires Discord Phoenix, Sunbird to be installed.*
+ *This is a plugin that covers GAME RPC queries, requires Discord Phoenix, Sunbird to be installed.*
  
 ---
  
