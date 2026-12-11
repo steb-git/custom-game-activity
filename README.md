@@ -42,7 +42,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
    - Open the plugin settings and flip on **Enable Custom Game Status**.
  
 2. **Pick your game**
-   - Type a game name in the search box and tap **Search & Select Game**.
+   - Type a game name in the search box and tap **Search & Select Game**. The plugin will search the Discord game database using the Discord API to match your target game, and it does the work for you.
    - Not the one you wanted? Tap it again to cycle through the other matches.
    - Or, if you have a Game ID (in which, you can look up online), paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
  
