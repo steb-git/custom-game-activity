@@ -5,10 +5,10 @@
  
 *this is your one-shot ticket if you need extra larp rights :P*
  
-Show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
+A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
 
 
- *This is a plugin, thus this requires Discord Sunbird to be installed.*
+ *This is a plugin, requires Discord Phoenix, Sunbird to be installed.*
  
 ---
  
@@ -42,7 +42,7 @@ Show any game as your **"Playing"** status on Discord Phoenix, even if you're **
 2. **Pick your game**
    - Type a game name in the search box and tap **Search & Select Game**.
    - Not the one you wanted? Tap it again to cycle through the other matches.
-   - Or, if you have a Game ID, paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
+   - Or, if you have a Game ID (in which, you can look up online), paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
  
 3. **Make it yours (optional)**
    - Choose a console from **Platform** to show a badge.
