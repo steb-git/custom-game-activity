@@ -1,21 +1,22 @@
-// @name Custom Game ID RPC
-// @description Step-by-step Game ID RPC with built-in database search, platform badges, and status refresh guide
-// @version 1.9.0
+// @description Show any game as your Playing status, with game search, console badges and custom titles
+// @version 1.10.0
 // @author the_steb
-// @permissions gateway hooks http
+// @platform desktop
+// @permissions gateway-send http
 
 /* =====================================================================
  * State
  * ===================================================================== */
-let detectableCache = null;
+let detectableCache = null; // [{ id, name }] once downloaded
 let lastQuery = "";
 let lastMatches = [];
 let matchIndex = 0;
 let searchedGame = { id: "", name: "" };
-let lastManualSettingId = "";
 let cachedId = "";
 let cachedName = "";
 let activityStart = { id: "", ts: 0 }; // keeps the "elapsed" timer stable per game
+
+const APPLY_REMINDER = "Press \"Save and Reload\", then change your status to show it (see Step 4).";
 
 function storageGet(key) {
   try {
@@ -42,7 +43,16 @@ function showNotice(msg) {
   if (phoenix.ui && typeof phoenix.ui.toast === "function") phoenix.ui.toast(msg);
 }
 
-const APPLY_REMINDER = "Press \"Reload\", then change your status to show it (see Step 4).";
+/** Discord Application IDs are snowflakes: 17 to 20 digits. */
+function isValidId(id) {
+  return /^\d{17,20}$/.test(id);
+}
+
+/** The manual Game ID from settings, or "" when empty or invalid. */
+function manualId() {
+  const id = (settings.gameId || "").trim();
+  return isValidId(id) ? id : "";
+}
 
 /* =====================================================================
  * Discord detectable games database
@@ -55,8 +65,34 @@ async function getDetectableGames() {
   if (!res.ok) throw new Error("HTTP " + res.status);
   const list = await res.json();
   if (!Array.isArray(list)) throw new Error("Unexpected detectable response");
-  detectableCache = list;
-  return list;
+  // Keep only what the plugin uses; the full objects take several MB.
+  detectableCache = list
+    .filter((g) => g && g.id && typeof g.name === "string")
+    .map((g) => ({ id: String(g.id), name: g.name }));
+  return detectableCache;
+}
+
+/* =====================================================================
+ * Name lookup for manual IDs
+ * ===================================================================== */
+async function resolveGameName(id) {
+  if (!id || id === cachedId) return;
+  cachedId = id;
+  cachedName = "";
+  if (detectableCache) {
+    const found = detectableCache.find((g) => g.id === id);
+    if (found) {
+      cachedName = found.name;
+      return;
+    }
+  }
+  const url = ["https://discord.com", "api", "v10", "applications", id, "rpc"].join("/");
+  try {
+    const res = await phoenix.fetch(url);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.name) cachedName = data.name;
+  } catch (_) {}
 }
 
 /* =====================================================================
@@ -102,7 +138,7 @@ const settings = phoenix.settings.define({
           lastQuery = q;
           matchIndex = 0;
           lastMatches = games
-            .filter((g) => g && typeof g.name === "string" && g.name.toLowerCase().includes(q))
+            .filter((g) => g.name.toLowerCase().includes(q))
             .sort((a, b) => {
               const an = a.name.toLowerCase();
               const bn = b.name.toLowerCase();
@@ -120,10 +156,9 @@ const settings = phoenix.settings.define({
           return;
         }
         const picked = lastMatches[matchIndex];
-        saveSearchedGame({ id: String(picked.id), name: picked.name });
-        cachedId = searchedGame.id;
-        cachedName = searchedGame.name;
-        lastManualSettingId = (settings.gameId || "").trim();
+        saveSearchedGame({ id: picked.id, name: picked.name });
+        cachedId = picked.id;
+        cachedName = picked.name;
         showNotice(
           "Selected (" + (matchIndex + 1) + "/" + lastMatches.length + "): " +
           picked.name + " [" + picked.id + "]. " + APPLY_REMINDER
@@ -138,20 +173,34 @@ const settings = phoenix.settings.define({
     title: "Manual Game ID Override (Optional)",
     description: "Paste an exact Application ID here if you don't want to use Search",
     default: "",
+    onChange(value) {
+      const id = (value || "").trim();
+      if (!id) return;
+      if (!isValidId(id)) {
+        showNotice("That doesn't look like a Game ID. It should be 17 to 20 digits.");
+        return;
+      }
+      // A new manual ID takes over from the searched game.
+      saveSearchedGame({ id: "", name: "" });
+      resolveGameName(id);
+    },
   },
   useManualButton: {
     type: "button",
     title: "Use Manual Game ID",
     async onPress() {
-      const manual = (settings.gameId || "").trim();
-      if (!manual) {
+      const raw = (settings.gameId || "").trim();
+      if (!raw) {
         showNotice("Paste an Application ID in the field above first.");
         return;
       }
-      lastManualSettingId = manual;
+      if (!isValidId(raw)) {
+        showNotice("That doesn't look like a Game ID. It should be 17 to 20 digits.");
+        return;
+      }
       saveSearchedGame({ id: "", name: "" });
-      await resolveGameName(manual);
-      showNotice("Using " + (cachedName || "Application ID " + manual) + ". " + APPLY_REMINDER);
+      await resolveGameName(raw);
+      showNotice("Using " + (cachedName || "Application ID " + raw) + ". " + APPLY_REMINDER);
     },
   },
 
@@ -181,65 +230,49 @@ const settings = phoenix.settings.define({
     description: "Leave blank to display the official game title from Discord's database",
     default: "",
   },
+  realGamesFirst: {
+    type: "switch",
+    title: "Let Real Games Take Over",
+    description: "When Discord detects a game you're actually playing, show that instead of your custom one",
+    default: false,
+  },
 
   step4Notice: {
     type: "notice",
     title: "━━━ STEP 4: APPLY YOUR CHANGES ━━━",
     description:
       "Due to technical limitations, Discord doesn't immediately reflect your custom game activity. " +
-      "\n\n To do this, a workaround needs to be performed.\n\n" +
-      "1. Press \"Reload\" and close the menu.\n" +
+      "To do this, a workaround is needed to be performed.\n\n" +
+      "1. Press \"Save and Reload\" and close the menu.\n" +
       "2. In home, tap your profile info, and change your status to trigger an activity refresh.\n\n" +
       "> - Alternate your status from ONLINE -> IDLE -> ONLINE, then set it back with your preferred status.",
   },
 });
 
 /* =====================================================================
- * Name resolution for manual IDs
+ * Startup
  * ===================================================================== */
-lastManualSettingId = (settings.gameId || "").trim();
 if (searchedGame.id) {
   cachedId = searchedGame.id;
   cachedName = searchedGame.name;
+} else if (manualId()) {
+  resolveGameName(manualId());
 }
-
-async function resolveGameName(id) {
-  if (!id || id === cachedId) return;
-  cachedId = id;
-  cachedName = "";
-  if (detectableCache) {
-    const found = detectableCache.find((g) => String(g.id) === id);
-    if (found && found.name) {
-      cachedName = found.name;
-      return;
-    }
-  }
-  const url = ["https://discord.com", "api", "v10", "applications", id, "rpc"].join("/");
-  try {
-    const res = await phoenix.fetch(url);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data && data.name) cachedName = data.name;
-  } catch (_) {}
-}
-
-if (lastManualSettingId && !searchedGame.id) resolveGameName(lastManualSettingId);
 
 /* =====================================================================
- * Gateway hook: rewrite outgoing op 3 (Presence Update)
+ * Gateway hook: rewrite outgoing op 3 (Presence Update).
+ * Removed by Sunbird automatically when the plugin is turned off.
  * ===================================================================== */
-const removeHook = phoenix.gateway.onSend(3, (payload) => {
+phoenix.gateway.onSend(3, (payload) => {
   if (!settings.enabled) return payload;
 
-  const currentManualId = (settings.gameId || "").trim();
-  if (currentManualId !== lastManualSettingId) {
-    lastManualSettingId = currentManualId;
-    if (currentManualId) saveSearchedGame({ id: "", name: "" });
-  }
-
-  const activeId = searchedGame.id || currentManualId;
+  const activeId = searchedGame.id || manualId();
   if (!activeId) return payload;
   if (activeId !== cachedId) resolveGameName(activeId);
+
+  const current = Array.isArray(payload.activities) ? payload.activities : [];
+  const realGame = current.some((a) => a && a.type === 0 && a.application_id !== activeId);
+  if (settings.realGamesFirst && realGame) return payload;
 
   const finalName =
     (settings.fallbackName || "").trim() ||
@@ -259,9 +292,7 @@ const removeHook = phoenix.gateway.onSend(3, (payload) => {
   if (settings.platform) activity.platform = settings.platform;
 
   // Replace only "Playing" activities; keep custom status (type 4), Spotify, etc.
-  const others = Array.isArray(payload.activities)
-    ? payload.activities.filter((a) => a && a.type !== 0)
-    : [];
+  const others = current.filter((a) => a && a.type !== 0);
   payload.activities = [activity].concat(others);
   return payload;
 });
