@@ -59,6 +59,8 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 > **Why the status switch?** Discord only updates your activity when your status changes, so this little shuffle tells it to show your new game right away. Do it again any time you change the game, badge or title.
  
 ---
+## Privacy notice
+No personal data is collected or stored. The only thing saved is your selected game (its ID and name) and your plugin settings, kept locally on your device. Game info comes from Discord's public game list. It only changes what others see on your profile and never installs, launches or runs the game.
  
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.
