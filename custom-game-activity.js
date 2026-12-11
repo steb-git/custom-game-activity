@@ -2,7 +2,7 @@
 // @version 1.10.0
 // @author the_steb
 // @platform desktop
-// @permissions gateway-send http
+// @permissions hooks http
 
 /* =====================================================================
  * State
