@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.10.0
+// @version 1.11.0
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
