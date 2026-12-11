@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.11.0
+// @version 1.11.1
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
@@ -16,7 +16,7 @@ let cachedId = "";
 let cachedName = "";
 let activityStart = { id: "", ts: 0 }; // keeps the "elapsed" timer stable per game
 
-const APPLY_REMINDER = "Press \"Save and Reload\", then change your status to show it (see Step 4).";
+const APPLY_REMINDER = "Press \"Reload\", then change your status to show it (see Step 4).";
 
 function storageGet(key) {
   try {
@@ -109,6 +109,15 @@ const settings = phoenix.settings.define({
     title: "Enable Custom Game Status",
     description: "Master toggle for your custom Game ID status",
     default: true,
+    onChange(on) {
+      // Discord keeps showing the last presence it was sent until the client
+      // sends another, so the change only shows after a status switch.
+      showNotice(
+        on
+          ? "Custom game turned on. " + APPLY_REMINDER
+          : "Custom game turned off. Change your status (Online -> Idle -> Online) to clear it."
+      );
+    },
   },
 
   step2Notice: {
@@ -243,7 +252,7 @@ const settings = phoenix.settings.define({
     description:
       "Due to technical limitations, Discord doesn't immediately reflect your custom game activity. " +
       "To do this, a workaround is needed to be performed.\n\n" +
-      "1. Press \"Save and Reload\" and close the menu.\n" +
+      "1. Press \"Reload\" and close the menu.\n" +
       "2. In home, tap your profile info, and change your status to trigger an activity refresh.\n\n" +
       "> - Alternate your status from ONLINE -> IDLE -> ONLINE, then set it back with your preferred status.",
   },
