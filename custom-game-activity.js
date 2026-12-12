@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.13.0
+// @version 1.13.1
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
@@ -128,7 +128,7 @@ function badgeLine(platform) {
 }
 
 /**
- * "Changes pending": the game's thumbnail on the left, then its title, badge
+ * "Game status set · <name>": the game's thumbnail on the left, then its badge
  * line and how to apply, roughly as it will look on the profile.
  */
 function showPreview(game, detail, fallback, platform) {
@@ -137,8 +137,8 @@ function showPreview(game, detail, fallback, platform) {
   const badge = badgeLine(platform) + (detail ? "  •  " + detail : "");
   banner(
     {
-      title: "Changes pending",
-      body: name + "\n" + badge + "\n" + APPLY_REMINDER,
+      title: "Game status set · " + name,
+      body: badge + "\n" + APPLY_REMINDER,
       accent: PLATFORM_ACCENTS[platform] || BLURPLE,
       durationMs: 8000,
       image: iconUrl(game.id, game.icon),

@@ -27,7 +27,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
   Make it look like you're playing on Xbox, PS5, PS4, Meta Quest, Samsung, Desktop, Android or iOS, so your profile says something like *"Playing on Xbox"*.
  
 - 🖼️ **See it before everyone else does**
-  Every time you pick a game or change the badge, a **Changes pending** notification pops up with the game's thumbnail, its title and badge, so you know exactly what your profile is about to show. *(Pictures show on desktop.)*
+  Every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's thumbnail and badge, so you know exactly what your profile is about to show. *(Pictures show on desktop.)*
  
 - ✏️ **Name it whatever you want**
   Don't like the official title? Swap it for any text you like.
@@ -47,7 +47,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
  
 2. **Pick your game**
    - Type a game name in the search box and tap **Search & Select Game**. The plugin will search the Discord game database using the Discord API to match your target game, and it does the work for you.
-   - A **Changes pending** notification shows the game it picked, with its thumbnail. Not the one you wanted? Tap it again to cycle through the other matches.
+   - A **Game status set** notification shows the game it picked, with its thumbnail. Not the one you wanted? Tap it again to cycle through the other matches.
    - Or, if you have a Game ID (in which, you can look up online), paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
  
 3. **Make it yours (optional)**
