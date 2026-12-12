@@ -26,6 +26,9 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 - 🎮 **Show off a console badge**
   Make it look like you're playing on Xbox, PS5, PS4, Meta Quest, Samsung, Desktop, Android or iOS, so your profile says something like *"Playing on Xbox"*.
  
+- 🖼️ **See it before everyone else does**
+  Every time you pick a game or change the badge, a **Changes pending** notification pops up with the game's thumbnail, its title and badge, so you know exactly what your profile is about to show. *(Pictures show on desktop.)*
+ 
 - ✏️ **Name it whatever you want**
   Don't like the official title? Swap it for any text you like.
  
@@ -44,7 +47,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
  
 2. **Pick your game**
    - Type a game name in the search box and tap **Search & Select Game**. The plugin will search the Discord game database using the Discord API to match your target game, and it does the work for you.
-   - Not the one you wanted? Tap it again to cycle through the other matches.
+   - A **Changes pending** notification shows the game it picked, with its thumbnail. Not the one you wanted? Tap it again to cycle through the other matches.
    - Or, if you have a Game ID (in which, you can look up online), paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
  
 3. **Make it yours (optional)**
@@ -53,15 +56,15 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
  
 4. **Make it show up**
    - Press **Reload**, then close the menu.
-   - On the home screen, tap your profile info and change your status: **Online → Idle → Online**.
-   - Prefer Idle or Do Not Disturb? Switch to it after that.
+   - On the home screen, tap your profile info and set your status to **Idle** once.
+   - Want to be Online or Do Not Disturb? Switch back to it after that.
    - That's it! Your game should now show on your profile. 🎉
  
-> **Why the status switch?** Discord only updates your activity when your status changes, so this little shuffle tells it to show your new game right away. Do it again any time you change the game, badge or title.
+> **Why the status switch?** Discord only updates your activity when your status changes, so switching to Idle tells it to show your new game right away. Do it again any time you change the game, badge or title, or after turning the plugin off.
  
 ---
 ## Privacy notice
-No personal data is collected or stored. The only thing saved is your selected game (its ID and name) and your plugin settings, kept locally on your device. Game info comes from Discord's public game list. It only changes what others see on your profile and never installs, launches or runs the game.
+No personal data is collected or stored. The only thing saved is your selected game (its ID, name and icon) and your plugin settings, kept locally on your device. Game info comes from Discord's public game list. It only changes what others see on your profile and never installs, launches or runs the game.
  
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.

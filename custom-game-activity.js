@@ -15,10 +15,11 @@ let searchedGame = { id: "", name: "", icon: "" };
 let cachedId = "";
 let cachedName = "";
 let cachedIcon = "";
-let dismissPreview = null; // closes the last preview notification
+let dismissBanner = null; // closes the last notification banner
 let activityStart = { id: "", ts: 0 }; // keeps the "elapsed" timer stable per game
 
-const APPLY_REMINDER = "Press \"Reload\", then change your status to show it (see Step 4).";
+const APPLY_REMINDER = "Press \"Reload\", then set your status to Idle once to show it (see Step 4).";
+const BAD_ID = "That doesn't look like a Game ID. It should be 17 to 20 digits.";
 
 function storageGet(key) {
   try {
@@ -40,13 +41,61 @@ function saveSearchedGame(obj) {
   storageSet("searchedGame", obj);
 }
 
-function showNotice(msg) {
-  phoenix.log.info("[CustomRPC] " + msg);
-  if (phoenix.ui && typeof phoenix.ui.toast === "function") phoenix.ui.toast(msg);
+/* =====================================================================
+ * Notification banners
+ * ===================================================================== */
+// 32-bit ARGB colours for the banner's accent dot, from Discord's palette.
+const BLURPLE = 0xff5865f2;
+const GREEN = 0xff23a55a;
+const YELLOW = 0xfff0b232;
+const RED = 0xffda373c;
+const GREY = 0xff80848e;
+
+/**
+ * Shows a styled notification banner, one at a time so they don't stack.
+ * `fallback` is the plain message shown as a toast where banners aren't
+ * available. Returns a function that closes the banner.
+ */
+function banner(options, fallback) {
+  phoenix.log.info("[CustomRPC] " + fallback);
+  if (!phoenix.ui || typeof phoenix.ui.notify !== "function") {
+    if (typeof phoenix.ui?.toast === "function") phoenix.ui.toast(fallback);
+    return () => {};
+  }
+  if (dismissBanner) {
+    try { dismissBanner(); } catch (_) {}
+    dismissBanner = null;
+  }
+  const shown = Object.assign({ accent: BLURPLE, durationMs: 5000 }, options);
+  if (!shown.image) {
+    delete shown.image;
+    delete shown.imageShape;
+  }
+  try {
+    const close = phoenix.ui.notify(shown);
+    dismissBanner = close;
+    return () => {
+      if (dismissBanner === close) dismissBanner = null;
+      try { close(); } catch (_) {}
+    };
+  } catch (_) {
+    if (typeof phoenix.ui.toast === "function") phoenix.ui.toast(fallback);
+    return () => {};
+  }
+}
+
+/** A short heads-up: something the user needs to do first (yellow). */
+function warn(title, message) {
+  banner({ title: title, body: message, accent: YELLOW }, message);
+}
+
+/** Something went wrong (red). */
+function fail(title, message) {
+  banner({ title: title, body: message, accent: RED, durationMs: 7000 }, message);
 }
 
 /* =====================================================================
- * Preview notification: the game's icon, title and badge, as a banner
+ * Preview: the game's thumbnail, title and badge
  * ===================================================================== */
 const PLATFORM_NAMES = {
   xbox: "Xbox",
@@ -59,7 +108,6 @@ const PLATFORM_NAMES = {
   ios: "iOS",
   embedded: "Embedded",
 };
-// 32-bit ARGB, used for the banner's accent dot.
 const PLATFORM_ACCENTS = {
   xbox: 0xff107c10,
   ps5: 0xff0070d1,
@@ -67,7 +115,6 @@ const PLATFORM_ACCENTS = {
   meta_quest: 0xff0081fb,
   samsung: 0xff1428a0,
 };
-const BLURPLE = 0xff5865f2;
 
 /** Discord's CDN address for a game's icon, or "" when it has none. */
 function iconUrl(id, hash) {
@@ -81,40 +128,24 @@ function badgeLine(platform) {
 }
 
 /**
- * Shows the game as a notification with its icon, roughly as it will look on
- * the profile. Falls back to a plain toast with `fallback` where notifications
- * aren't available.
+ * "Changes pending": the game's thumbnail on the left, then its title, badge
+ * line and how to apply, roughly as it will look on the profile.
  */
 function showPreview(game, detail, fallback, platform) {
   if (platform === undefined) platform = settings.platform || "";
-  const title = (settings.fallbackName || "").trim() || game.name || "Application ID " + game.id;
-  const body = badgeLine(platform) + (detail ? "  •  " + detail : "") + "\n" + APPLY_REMINDER;
-  if (!phoenix.ui || typeof phoenix.ui.notify !== "function") {
-    showNotice(fallback);
-    return;
-  }
-  phoenix.log.info("[CustomRPC] " + fallback);
-  // One preview at a time, so cycling through matches doesn't stack banners.
-  if (dismissPreview) {
-    try { dismissPreview(); } catch (_) {}
-    dismissPreview = null;
-  }
-  const options = {
-    title: title,
-    body: body,
-    accent: PLATFORM_ACCENTS[platform] || BLURPLE,
-    durationMs: 7000,
-  };
-  const image = iconUrl(game.id, game.icon);
-  if (image) {
-    options.image = image;
-    options.imageShape = "square";
-  }
-  try {
-    dismissPreview = phoenix.ui.notify(options);
-  } catch (_) {
-    showNotice(fallback);
-  }
+  const name = (settings.fallbackName || "").trim() || game.name || "Application ID " + game.id;
+  const badge = badgeLine(platform) + (detail ? "  •  " + detail : "");
+  banner(
+    {
+      title: "Changes pending",
+      body: name + "\n" + badge + "\n" + APPLY_REMINDER,
+      accent: PLATFORM_ACCENTS[platform] || BLURPLE,
+      durationMs: 8000,
+      image: iconUrl(game.id, game.icon),
+      imageShape: "square",
+    },
+    fallback
+  );
 }
 
 /** The game that will be shown, with its name and icon if known, or null. */
@@ -141,17 +172,22 @@ function manualId() {
  * ===================================================================== */
 async function getDetectableGames() {
   if (detectableCache) return detectableCache;
-  showNotice("Downloading Discord's game database (first search only)...");
-  const url = ["https://discord.com", "api", "v10", "applications", "detectable"].join("/");
-  const res = await phoenix.fetch(url);
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const list = await res.json();
-  if (!Array.isArray(list)) throw new Error("Unexpected detectable response");
-  // Keep only what the plugin uses; the full objects take several MB.
-  detectableCache = list
-    .filter((g) => g && g.id && typeof g.name === "string")
-    .map((g) => ({ id: String(g.id), name: g.name, icon: typeof g.icon === "string" ? g.icon : "" }));
-  return detectableCache;
+  const message = "Downloading Discord's game database (first search only)...";
+  const close = banner({ title: "Searching…", body: message, durationMs: 15000 }, message);
+  try {
+    const url = ["https://discord.com", "api", "v10", "applications", "detectable"].join("/");
+    const res = await phoenix.fetch(url);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const list = await res.json();
+    if (!Array.isArray(list)) throw new Error("Unexpected detectable response");
+    // Keep only what the plugin uses; the full objects take several MB.
+    detectableCache = list
+      .filter((g) => g && g.id && typeof g.name === "string")
+      .map((g) => ({ id: String(g.id), name: g.name, icon: typeof g.icon === "string" ? g.icon : "" }));
+    return detectableCache;
+  } finally {
+    close();
+  }
 }
 
 /* =====================================================================
@@ -197,11 +233,15 @@ const settings = phoenix.settings.define({
     onChange(on) {
       // Discord keeps showing the last presence it was sent until the client
       // sends another, so the change only shows after a status switch.
-      showNotice(
-        on
-          ? "Custom game turned on. " + APPLY_REMINDER
-          : "Custom game turned off. Change your status (Online -> Idle -> Online) to clear it."
-      );
+      if (on) {
+        const message = "Custom game turned on. " + APPLY_REMINDER;
+        const game = activeGame();
+        if (game) showPreview(game, "Turned on", message);
+        else banner({ title: "Custom game on", body: "Pick a game in Step 2 to show it.", accent: GREEN }, message);
+      } else {
+        const message = "Custom game turned off. Set your status to Idle once to clear it.";
+        banner({ title: "Custom game off", body: message, accent: GREY }, message);
+      }
     },
   },
 
@@ -223,7 +263,7 @@ const settings = phoenix.settings.define({
       const raw = (settings.searchQuery || "").trim();
       const q = raw.toLowerCase();
       if (!q) {
-        showNotice("Enter a game name in the search bar first.");
+        warn("Nothing to search", "Enter a game name in the search bar first.");
         return;
       }
       try {
@@ -246,7 +286,7 @@ const settings = phoenix.settings.define({
           matchIndex = (matchIndex + 1) % lastMatches.length;
         }
         if (lastMatches.length === 0) {
-          showNotice("No games found matching '" + raw + "'.");
+          warn("No matches", "No games found matching '" + raw + "'.");
           return;
         }
         const picked = lastMatches[matchIndex];
@@ -261,7 +301,7 @@ const settings = phoenix.settings.define({
             picked.name + " [" + picked.id + "]. " + APPLY_REMINDER
         );
       } catch (err) {
-        showNotice("Search failed: " + String(err));
+        fail("Search failed", "Search failed: " + String(err));
       }
     },
   },
@@ -274,7 +314,7 @@ const settings = phoenix.settings.define({
       const id = (value || "").trim();
       if (!id) return;
       if (!isValidId(id)) {
-        showNotice("That doesn't look like a Game ID. It should be 17 to 20 digits.");
+        fail("Invalid Game ID", BAD_ID);
         return;
       }
       // A new manual ID takes over from the searched game.
@@ -288,11 +328,11 @@ const settings = phoenix.settings.define({
     async onPress() {
       const raw = (settings.gameId || "").trim();
       if (!raw) {
-        showNotice("Paste an Application ID in the field above first.");
+        warn("No Game ID", "Paste an Application ID in the field above first.");
         return;
       }
       if (!isValidId(raw)) {
-        showNotice("That doesn't look like a Game ID. It should be 17 to 20 digits.");
+        fail("Invalid Game ID", BAD_ID);
         return;
       }
       saveSearchedGame({ id: "", name: "", icon: "" });
@@ -353,8 +393,8 @@ const settings = phoenix.settings.define({
       "Due to technical limitations, Discord doesn't immediately reflect your custom game activity. " +
       "To do this, a workaround is needed to be performed.\n\n" +
       "1. Press \"Reload\" and close the menu.\n" +
-      "2. In home, tap your profile info, and change your status to trigger an activity refresh.\n\n" +
-      "> - Alternate your status from ONLINE -> IDLE -> ONLINE, then set it back with your preferred status.",
+      "2. In home, tap your profile info, and set your status to IDLE once to trigger an activity refresh.\n\n" +
+      "> - You can switch back to your preferred status afterwards.",
   },
 });
 
