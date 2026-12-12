@@ -3,8 +3,6 @@
 A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix.
 
 <img width="453" height="246" alt="image" src="https://github.com/user-attachments/assets/9bc74819-1015-4535-b4a9-b571a7e2c801" />
- 
-*finally, at last! this is your one-shot ticket if you need extra larp rights :P*
 
  *This is a plugin that covers GAME RPC queries, requires Discord Phoenix, Sunbird to be installed.*
  > [!WARNING]
