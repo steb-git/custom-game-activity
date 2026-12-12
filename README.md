@@ -7,13 +7,24 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
  *This is a plugin that covers GAME RPC queries, requires Discord Phoenix, Sunbird to be installed.*
  > [!WARNING]
  > This plugin is experimental, and may carry adverse effects (although it's unlikely); thus is provided as a proof of concept, as-is.
-> 
+>
 > This is meant to be used as a fundamental reference about the basics of the Discord Status RPC API in the pretense of education and game development testing purposes, and any use cases that leads to abuse is highly discouraged and is not condoned by the developer of the plugin, and the creators of Sunbird.
 >
 > As such, the developer, and the creators of Sunbird will not be liable.
 >
 > Use at your own risk.
- 
+
+---
+
+## What's new in 2.0 (Rust edition)
+
+Version 2.0 is a full rewrite in Rust, and it feels like a different plugin. Instead of a long list of settings, everything now lives in one menu that opens with a single click from your account bar. You can see your activity card exactly as your friends will before it goes out, find games as you type, bring back recent picks in one click, and pick a console badge from a row of logos.
+
+> [!CAUTION]
+> The Rust edition is **experimental**. It has only been tested on Sunbird prerelease **`2026.12.11.2000-37c491755`** and is built against Sunbird's SDK at [`27b7f51`](https://github.com/sunbird-tools/sunbird/commit/27b7f5173fbaec8bda1d695fac4fabe37891c72a). Other Sunbird builds may refuse it or behave differently.
+
+If you'd rather stay on the original JavaScript version, it's still here as [`custom-game-activity.js`](custom-game-activity.js) and in the [`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL) release (1.13.4). It won't get new features.
+
 ---
 
 ## Compatibility
@@ -32,80 +43,125 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 > The plugin sets your game by tweaking the status update Discord sends when your status changes. Sunbird only lets plugins do that on desktop clients; its Android and iOS versions don't have that hook it needs to change the status yet.
 >
 > *(This is about the device **you** run the plugin on. Your friends see your game on any device.)*
- 
+>
+> **Which Sunbird do I need?**
+>
+> Version 2.0 needs a Sunbird build that lets plugins adjust that status update. Right now that's Sunbird's **prerelease** channel; it was tested on **`2026.12.11.2000-37c491755`**. Older builds, including stable v0.8.1, refuse to install it with a message about `gateway-send`; if you see that, update Sunbird first. Still on an older Sunbird? Use the JavaScript version ([`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL)).
+
 ---
- 
+
 ## *b-but what does it even do?*
- 
+
+- 🎮 **Everything in one menu**
+
+  A little joystick button sits in your account bar, right next to mute and deafen. One click opens the whole plugin in a single, tidy menu. Hover over it first and it quietly tells you what's going on: whether it's on, which game is showing, and how you picked it.
+
+- 👀 **See it before everyone else does**
+
+  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance. And every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's picture.
+
 - 🔍 **Find any game in seconds**
 
-  Type a name like "Halo" or "Minecraft" and the plugin looks it up in Discord's own list of games. Got the wrong one? Just tap **Search** again and it jumps to the next match.
- 
+  Start typing a name like "Halo" or "Minecraft" and suggestions appear as you type, each with its icon, straight from Discord's own list of games. Click one and you're set. Prefer the button? Press **Search**, and press it again to jump to the next match.
+
+- 🕘 **Your recent games, one click away**
+
+  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or Steam's tall **Poster** art.
+
 - 🆔 **Already know the game's ID? Skip the search**
 
   Every game on Discord has an Application ID. If you have one, paste it in and you're good to go.
- 
-- 🎮 **Show off a console badge**
 
-  Make it look like you're playing on Xbox, PS5, PS4, Meta Quest, Samsung, Desktop, Android or iOS, so your profile says something like *"Playing on Xbox"*.
- 
-- 🖼️ **See it before everyone else does**
+- 🕹️ **Show off a console badge**
 
-  Every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's thumbnail and badge, so you know exactly what your profile is about to show. *(Pictures show on desktop.)*
- 
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour.
+
 - ✏️ **Name it whatever you want**
 
   Don't like the official title? Swap it for any text you like.
- 
+
+- 🎯 **Let real games take over (if you want)**
+
+  Switch this on and, whenever Discord spots a game you're actually playing, that game shows instead of your custom one. **Status Details** shows which one wins under **Status Priority**.
+
 - 🎧 **Your other statuses are safe**
 
   Your custom status and Spotify are untouched and won't disappear, and the "time played" counter keeps going instead of starting over.
- 
-- 💾 **It remembers your pick**
 
-  Close Discord, open it again, and your game is still there.
- 
+- 💾 **It remembers everything**
+
+  Close Discord, open it again, and your game, badge, title, recents and layout are all still there.
+
 ---
- 
+
 ## How to use it
 
-<img width="1430" height="1008" alt="image" src="https://github.com/user-attachments/assets/0d0e5457-5f88-4f2c-a256-ce8eec4a3e72" />
+<!-- Add a screenshot of the 2.0 menu here. -->
 
 ### 1. **Have it installed**
-   - Open **Sunbird Settings** and install it in two ways, either will work:
-     
-     - Click <kbd>+URL</kbd> and copy the plugin's raw address:
-     ```http
-     https://raw.githubusercontent.com/steb-git/custom-game-activity/refs/heads/main/custom-game-activity.js
-     ```
-     - Or, you can install the plugin [from releases](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL), and click <kbd>+File</kbd> to manually import the plugin file.
-   - Open the plugin settings and flip on **Enable Custom Game Status**.
- 
+   - Download `custom-game-activity.wasm` from the [Releases](https://github.com/steb-git/custom-game-activity/releases) page.
+   - Open **Sunbird Settings**, go to **Plugins**, click <kbd>+File</kbd> and pick the file you downloaded.
+   - Make sure **Show my custom game** is switched on in the plugin's settings.
+> [!NOTE]
+> Sunbird will ask you to allow two permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+
 ### 2. **Pick your game**
-   - Type a game name in the search box and tap **Search & Select Game**. The plugin will search the Discord game database using the Discord API to match your target game, and it does the work for you.
-   - A **Game status set** notification shows the game it picked, with its thumbnail.
+   - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
+   - Start typing a game's name and click one of the suggestions that appear. Pressing **Search** or <kbd>Enter</kbd> works too.
+   - A **Game status set** notification shows the game it picked, with its picture.
 > [!TIP]
->  Not the one you wanted? Tap it again to cycle through the other matches.
-   - Or, if you have a Game ID (in which, you can look up online), paste it into **Manual Game ID Override** and tap **Use Manual Game ID**.
- 
+>  Not the one you wanted? Press **Search** again to cycle through the other matches.
+   - Played it before? Press **Load** on it under **Recents**.
+   - Or, if you have a Game ID (which you can look up online), paste it under **Or use an Application ID** and press **Use ID**.
+
 ### 3. **Make it yours (optional)**
-   - Choose a console from **Platform** to show a badge.
-   - Type something into **Custom Title Override** if you want a different name to show, then tap **Apply Custom Title** to preview it.
- 
+   - Click a console under **Platform badge** to show a badge.
+   - Type something under **Custom title** if you want a different name to show, then press **Apply**. Leave it empty to go back to the official name.
+
 ### 4. **Make it show up**
-   - Close the menu
    - On the home screen, tap your profile info and set your status to **Idle** once.
    - Want to be Online or Do Not Disturb? Switch back to it after that.
-   - That's it! Your game should now show on your profile.
+   - That's it! Your game should now show on your profile, just like the preview at the top of the menu.
 > [!IMPORTANT]
 > **Why the status switch?**
-> 
-> Due to technical limitations, Discord only updates your activity when your status changes, so switching to Idle tells it to show your new game right away. Do it again any time you change the game, badge or title, or after turning the plugin off.
- 
+>
+> Due to technical limitations, Discord only updates your activity when your status changes, so switching to Idle tells it to show your new game right away. Do it again any time you change the game, badge or title, or after turning the plugin off. The green line in the preview and the **Game status set** notification will remind you.
+
+---
+
+## What it asks for
+
+When you install it, Sunbird lists two permissions. Here's what each one is for:
+
+| Permission | Why the plugin needs it |
+|---|---|
+| **Gateway send** | Adds your chosen game to the status update Discord sends. This is the heart of the plugin. |
+| **HTTP** | Loads Discord's public list of games for the search, and Steam's poster art for the **Poster** view. |
+
+---
+
+## Building it yourself
+
+The Rust source lives right here in the repo (`src/lib.rs`). To build it you'll need:
+
+- [rustup](https://rustup.rs). The exact nightly toolchain is pinned in `rust-toolchain.toml` and installs itself on the first build.
+- Sunbird's `plugin-pack`, from the same SDK revision:
+  ```powershell
+  cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev 27b7f5173fbaec8bda1d695fac4fabe37891c72a plugin-pack
+  ```
+- Binaryen's `wasm-opt`, either on your PATH or passed to the script.
+
+Then run:
+
+```powershell
+.\build.ps1 -WasmOpt <folder holding wasm-opt>
+```
+
+The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+File</kbd>.
+
 ---
 ## Privacy notice
-No personal data is collected or stored. The only thing saved is your selected game (its ID, name and icon) and your plugin settings, kept locally on your device. Game info comes from Discord's public game list. It only changes what others see on your profile and never installs, launches or runs the game.
- 
+No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, and poster art from Steam's public store data; neither request includes anything about you. It only changes what others see on your profile and never installs, launches or runs the game.
+
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.
- 

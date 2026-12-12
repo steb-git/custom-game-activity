@@ -1,0 +1,2587 @@
+//! Shows any game as the user's "Playing" status.
+//!
+//! Everything is set on the plugin's own menu page, opened from its settings
+//! or from its button in the account bar. Each presence update the client
+//! sends (op 3) gets the chosen game added through `gateway_send`, so nothing
+//! extra goes to Discord and no Application ID of the user's own is needed.
+
+use std::{
+   cell::RefCell,
+   collections::BTreeMap,
+};
+
+use exports::sunbird::plugin::{
+   gateway_send_handler::Verdict,
+   ui_handler::Event,
+};
+use sunbird::plugin::{
+   gateway_send::{
+      SendHook,
+      intercept,
+   },
+   host::{
+      now,
+      sleep,
+   },
+   http::{
+      Method,
+      Request,
+      fetch,
+   },
+   json::Value,
+   log::{
+      Level,
+      write,
+   },
+   settings::{
+      Kind,
+      Spec,
+      SwitchSpec,
+      Value as Setting,
+      define,
+   },
+   storage,
+   types::{
+      Icon,
+      Place,
+   },
+   ui::{
+      Align,
+      Badge,
+      Button,
+      ButtonStyle,
+      Component,
+      Image,
+      Input,
+      InputStyle,
+      Mounted,
+      Node,
+      PictureShape,
+      Scroll,
+      Select,
+      SelectEntry,
+      Space,
+      Stack,
+      Text,
+      TextStyle,
+      Toggle,
+      mount,
+      notify,
+      notify_picture,
+      open_page,
+      toast,
+   },
+};
+
+// ---------------------------------------------------------------------------
+// Text shown to the user
+// ---------------------------------------------------------------------------
+
+const PAGE_TITLE: &str = "Custom Game Activity";
+const APPLY_REMINDER: &str = "Set your status to Idle once to show it.";
+const BAD_ID: &str = "That doesn't look like a Game ID. It should be 17 to 20 digits.";
+
+const APPLY_TEXT: &str =
+   "After each change, set your status to Idle once, then switch back. That makes Discord show it.";
+const ABOUT_TEXT: &str =
+   "Show any game as your Playing status, with game search, console badges and custom titles.";
+const REPO: &str = "github.com/steb-git/custom-game-activity";
+const SUPPORT_TEXT: &str =
+   "Works on Windows, macOS & Linux. Not on Android or iOS yet: Sunbird's mobile app \
+    doesn't have the hook this plugin needs.";
+
+/// `(value, label)`; the value is what Discord's `platform` field takes.
+const PLATFORMS: [(&str, &str); 10] = [
+   ("", "None"),
+   ("xbox", "XBOX"),
+   ("ps5", "PS5"),
+   ("ps4", "PS4"),
+   ("meta_quest", "Meta Quest"),
+   ("samsung", "Samsung"),
+   ("desktop", "Desktop"),
+   ("android", "Android"),
+   ("ios", "iOS"),
+   ("embedded", "Embedded"),
+];
+
+/// The platform's name in the badge line, as Discord words it.
+fn platform_name(platform: &str) -> Option<&'static str> {
+   Some(match platform {
+      "xbox" => "XBOX",
+      "ps5" => "PS5",
+      "ps4" => "PS4",
+      "meta_quest" => "Meta Quest",
+      "samsung" => "Samsung",
+      "desktop" => "Desktop",
+      "android" => "Android",
+      "ios" => "iOS",
+      "embedded" => "Embedded",
+      _ => return None,
+   })
+}
+
+/// The platform badge's colour (0xRRGGBB), as in the JS version's banners.
+fn platform_color(platform: &str) -> u32 {
+   match platform {
+      "xbox" => 0x10_7C_10,
+      "ps5" => 0x00_70_D1,
+      "ps4" => 0x00_37_91,
+      "meta_quest" => 0x00_81_FB,
+      "samsung" => 0x14_28_A0,
+      "android" => 0x3D_DC_84,
+      "ios" => 0xA2_AA_AD,
+      "embedded" => 0xEB_45_9E,
+      "" => 0x80_84_8E,
+      _ => 0x58_65_F2,
+   }
+}
+
+fn badge_line(platform: &str) -> String {
+   platform_name(platform).map_or_else(
+      || "Playing (no console badge)".to_owned(),
+      |name| format!("Playing on {name}"),
+   )
+}
+
+/// Discord's green for the elapsed time.
+const GREEN: u32 = 0x23_A5_5A;
+
+/// Sizes, in pixels.
+const CARD_ART: u32 = 72;
+const PREDICTION_ART: u32 = 36;
+const POSTER_W: u32 = 80;
+const POSTER_H: u32 = 120;
+
+/// How many predictions show under the search box.
+const PREDICTED: usize = 5;
+/// How many games each recents row keeps.
+const RECENTS: usize = 6;
+/// How long typing must pause before the predictions update.
+const TYPING_PAUSE_MS: u64 = 250;
+
+// ---------------------------------------------------------------------------
+// Icons (24x24, drawn for this plugin)
+// ---------------------------------------------------------------------------
+
+const SEARCH: &str = "M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z";
+/// A classic controller (rounded grips, a D-pad and two buttons), like the one
+/// Discord shows beside a game's elapsed time.
+const GAMEPAD: &str = "M7.5 6h9A5.5 5.5 0 0 1 22 11.5v3.3a3.2 3.2 0 0 1-5.75 1.95L14.75 15h-5.5l-1.5 1.75A3.2 3.2 0 0 1 2 14.8v-3.3A5.5 5.5 0 0 1 7.5 6zM6.75 8.75v1.75H5v1.5h1.75v1.75h1.5V12H10v-1.5H8.25V8.75zM16 9a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm2 2.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2z";
+const ID_CARD: &str = "M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1 2v10h16V7zm2 2h5v2H6zm0 4h8v2H6z";
+const PEN: &str = "M15.2 4.2a2 2 0 0 1 2.8 0l1.8 1.8a2 2 0 0 1 0 2.8L9 19.6 4 20l.4-5zM6.3 15.7l-.2 2.2 2.2-.2 8.6-8.6-2-2z";
+const REFRESH: &str = "M12 4a8 8 0 0 1 5.66 2.34L20 4v7h-7l2.83-2.83A5.5 5.5 0 1 0 17.4 14h2.6A8 8 0 1 1 12 4z";
+const MONITOR: &str = "M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v9h16V6z";
+const PHONE: &str = "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 3v13h10V5zm4 14v1h2v-1z";
+const HEADSET: &str = "M4 7h16a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-4.5l-2-2.5h-3l-2 2.5H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm3 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
+/// The plugin's own mark: an arcade joystick filling the whole 24x24 box, so
+/// it reads at the account bar's fixed icon size and doesn't look like the
+/// gamepad other plugins use.
+const JOYSTICK: &str = "M12 1.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.75 10.5h2.5v4.5h-2.5zM5 15h14a2.5 2.5 0 0 1 2.5 2.5v3A2.5 2.5 0 0 1 19 23H5a2.5 2.5 0 0 1-2.5-2.5v-3A2.5 2.5 0 0 1 5 15zm2 2.75a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z";
+/// A power symbol.
+const POWER: &str = "M11 2h2v10h-2zM6.34 5.34l1.42 1.42a6.5 6.5 0 1 0 8.48 0l1.42-1.42a8.5 8.5 0 1 1-11.32 0z";
+/// A circled "i".
+const INFO: &str = "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 1.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM11 10.5h2V17h-2zm0-3.5h2v2h-2z";
+const CLOCK: &str = "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm-1 3h2v5.6l3.7 2.2-1 1.7L11 13.7z";
+
+// Platform logos from Simple Icons (CC0, simpleicons.org), drawn with the
+// nonzero fill rule they're made for.
+const XBOX_LOGO: &str = "M4.102 21.033C6.211 22.881 8.977 24 12 24c3.026 0 5.789-1.119 7.902-2.967 1.877-1.912-4.316-8.709-7.902-11.417-3.582 2.708-9.779 9.505-7.898 11.417zm11.16-14.406c2.5 2.961 7.484 10.313 6.076 12.912C23.002 17.48 24 14.861 24 12.004c0-3.34-1.365-6.362-3.57-8.536 0 0-.027-.022-.082-.042-.063-.022-.152-.045-.281-.045-.592 0-1.985.434-4.805 3.246zM3.654 3.426c-.057.02-.082.041-.086.042C1.365 5.642 0 8.664 0 12.004c0 2.854.998 5.473 2.661 7.533-1.401-2.605 3.579-9.951 6.08-12.91-2.82-2.813-4.216-3.245-4.806-3.245-.131 0-.223.021-.281.046v-.002zM12 3.551S9.055 1.828 6.755 1.746c-.903-.033-1.454.295-1.521.339C7.379.646 9.659 0 11.984 0H12c2.334 0 4.605.646 6.766 2.085-.068-.046-.615-.372-1.52-.339C14.946 1.828 12 3.545 12 3.545v.006z";
+const PLAYSTATION_LOGO: &str = "M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z";
+const META_LOGO: &str = "M6.915 4.03c-1.968 0-3.683 1.28-4.871 3.113C.704 9.208 0 11.883 0 14.449c0 .706.07 1.369.21 1.973a6.624 6.624 0 0 0 .265.86 5.297 5.297 0 0 0 .371.761c.696 1.159 1.818 1.927 3.593 1.927 1.497 0 2.633-.671 3.965-2.444.76-1.012 1.144-1.626 2.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152 3.595c.724 1.21 1.665 2.556 2.47 3.314 1.046.987 1.992 1.22 3.06 1.22 1.075 0 1.876-.355 2.455-.843a3.743 3.743 0 0 0 .81-.973c.542-.939.861-2.127.861-3.745 0-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047 0-2.088.467-3.053 1.308-.652.57-1.257 1.29-1.82 2.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16 2.053c1.147 0 2.188.758 2.992 1.999 1.132 1.748 1.647 4.195 1.647 6.4 0 1.548-.368 2.9-1.839 2.9-.58 0-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908 44.908 0 0 0-1.255-1.98c.07-.109.141-.224.211-.327 1.12-1.667 2.118-2.602 3.358-2.602zm-10.201.553c1.265 0 2.058.791 2.675 1.446.307.327.737.871 1.234 1.579l-1.02 1.566c-.757 1.163-1.882 3.017-2.837 4.338-1.191 1.649-1.81 1.817-2.486 1.817-.524 0-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046 0-2.221.63-4.535 1.66-6.088.454-.687.964-1.226 1.533-1.533a2.264 2.264 0 0 1 1.088-.285z";
+const ANDROID_LOGO: &str = "M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z";
+const APPLE_LOGO: &str = "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701";
+
+fn icon(path: &str) -> Icon {
+   Icon::Svg(format!(
+      r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" fill-rule="evenodd" d="{path}"/></svg>"##
+   ))
+}
+
+fn logo(path: &str) -> Icon {
+   Icon::Svg(format!(
+      r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="{path}"/></svg>"##
+   ))
+}
+
+/// `icon` drawn smaller inside the same fixed 20px box (Sunbird gives icons
+/// no size), by widening its viewBox, so it lines up with body text.
+fn shrink(icon: Icon) -> Icon {
+   match icon {
+      Icon::Svg(svg) => Icon::Svg(svg.replace(r#"viewBox="0 0 24 24""#, r#"viewBox="-5 -5 34 34""#)),
+      other => other,
+   }
+}
+
+/// The platform's logo, or a plain device icon where there's no logo to use.
+fn platform_icon(platform: &str) -> Icon {
+   match platform {
+      "xbox" => logo(XBOX_LOGO),
+      "ps5" | "ps4" => logo(PLAYSTATION_LOGO),
+      "meta_quest" => logo(META_LOGO),
+      "android" => logo(ANDROID_LOGO),
+      "ios" => logo(APPLE_LOGO),
+      "samsung" => icon(PHONE),
+      "embedded" => icon(HEADSET),
+      _ => icon(MONITOR),
+   }
+}
+
+// ---------------------------------------------------------------------------
+// Node tags
+// ---------------------------------------------------------------------------
+
+const ROOT: u32 = 1;
+const ENABLED: u32 = 2;
+const SEARCH_INPUT: u32 = 3;
+const SEARCH_BUTTON: u32 = 4;
+const MANUAL_INPUT: u32 = 5;
+const MANUAL_BUTTON: u32 = 6;
+const TITLE_INPUT: u32 = 7;
+const TITLE_BUTTON: u32 = 8;
+const REAL_GAMES: u32 = 9;
+/// The account bar button that opens the menu.
+const ACCOUNT_BUTTON: u32 = 11;
+/// The recents' Grid / List switch, or its two buttons where Discord has no
+/// segmented control.
+const VIEW_SWITCH: u32 = 12;
+/// Square art (Discord's icons) or posters (Steam's portrait art).
+const ART_SWITCH: u32 = 13;
+/// One per entry of [`PLATFORMS`].
+const PLATFORM_BASE: u32 = 20;
+/// One per prediction under the search box.
+const PREDICT_BASE: u32 = 40;
+/// Load buttons: one per recent custom game, then one per recent game
+/// actually played. Remove buttons follow at `REMOVE_OFFSET` past them.
+const RECENT_BASE: u32 = 60;
+const PLAYED_BASE: u32 = 80;
+const REMOVE_OFFSET: u32 = 100;
+/// How many games a grid row holds.
+const GRID_COLUMNS: u8 = 5;
+/// Text, icons and rows nothing listens to.
+const STATIC: u32 = 1000;
+
+// Setting keys. `enabled` mirrors the storage key of the same name.
+const ENABLED_KEY: &str = "enabled";
+const OPEN_KEY: &str = "open";
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Game {
+   id:    String,
+   name:  String,
+   /// The icon's hash on Discord's CDN, or empty when it has none.
+   icon:  String,
+   /// The game's Steam app ID, from Discord's detectable list, if it has one.
+   steam: String,
+}
+
+impl Game {
+   /// Discord's CDN address for the game's icon, or `None` when it has none.
+   fn icon_url(&self) -> Option<String> {
+      (safe(&self.id) && safe(&self.icon))
+         .then(|| format!("https://cdn.discordapp.com/app-icons/{}/{}.png?size=128", self.id, self.icon))
+   }
+
+   fn to_json(&self) -> String {
+      format!(
+         r#"{{"id":{},"name":{},"icon":{}}}"#,
+         quote(&self.id),
+         quote(&self.name),
+         quote(&self.icon)
+      )
+   }
+
+   fn from_json(value: &Value) -> Self {
+      Self {
+         id: field(value, "id"),
+         name: field(value, "name"),
+         icon: field(value, "icon"),
+         ..Self::default()
+      }
+   }
+}
+
+/// Letters, digits and `_` only, so it's safe in a URL path.
+fn safe(text: &str) -> bool {
+   !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// What the user chose, saved in storage. `searchedGame` keeps the JS
+/// version's key and shape ({id,name,icon}), so an earlier pick carries over.
+struct Config {
+   enabled:    bool,
+   searched:   Game,
+   manual:     String,
+   platform:   String,
+   title:      String,
+   real_first: bool,
+}
+
+impl Config {
+   fn load() -> Self {
+      Self {
+         enabled:    read("enabled").and_then(|v| v.boolean()).unwrap_or(true),
+         searched:   read("searchedGame").map(|v| Game::from_json(&v)).unwrap_or_default(),
+         manual:     read("manualId").and_then(|v| v.text()).unwrap_or_default(),
+         platform:   read("platform").and_then(|v| v.text()).unwrap_or_default(),
+         title:      read("title").and_then(|v| v.text()).unwrap_or_default(),
+         real_first: read("realGamesFirst").and_then(|v| v.boolean()).unwrap_or(false),
+      }
+   }
+
+   /// The game to show: a searched pick first, else a valid manual ID.
+   fn active_id(&self) -> Option<&str> {
+      if !self.searched.id.is_empty() {
+         Some(&self.searched.id)
+      } else if valid_id(&self.manual) {
+         Some(&self.manual)
+      } else {
+         None
+      }
+   }
+}
+
+#[derive(Default)]
+struct Search {
+   /// Discord's detectable games, once downloaded.
+   games:   Option<Vec<Game>>,
+   /// A download is under way, so a second one isn't started.
+   loading: bool,
+   /// The last download failed (it's tried again on the next search).
+   failed:  bool,
+   query:   String,
+   matches: Vec<usize>,
+   index:   usize,
+}
+
+/// The open menu's nodes that change while it shows.
+struct Page {
+   _mounted:    Mounted,
+   _root:       Node,
+   /// Which opening this is, so an old page's loops stop.
+   generation:  u64,
+   /// The "now playing" card, redrawn from `parts`.
+   card:        Node,
+   /// The Status Details pane and the grid in it.
+   status:      Node,
+   status_grid: Option<Node>,
+   /// The ids of the games on each recents shelf, as last drawn.
+   drawn_recent: Vec<String>,
+   drawn_played: Vec<String>,
+   /// The custom title as typed, applied on Apply or Enter.
+   title_draft: String,
+   /// The menu's two switches, redrawn with their value on every refresh.
+   enabled_switch: Node,
+   real_switch: Node,
+   parts:       Vec<Node>,
+   timer:       Option<Node>,
+   predictions: Node,
+   predicted:   Vec<Node>,
+   recents:     Node,
+   recent:      Vec<Node>,
+   platform_area: Node,
+   platform_grid: Option<Node>,
+   /// What the text boxes hold, kept from their `input` events.
+   query:       String,
+   manual:      String,
+   /// When the search box last changed, and whether a pause is being waited for.
+   typed_at:    u64,
+   waiting:     bool,
+   /// The games the predictions show, by position.
+   shown:       Vec<Game>,
+}
+
+struct State {
+   config:     Config,
+   search:     Search,
+   /// The name and icon found for a manual ID.
+   looked_up:  Game,
+   /// When the shown game started, so the elapsed timer keeps counting.
+   started:    (String, u64),
+   /// Games picked here, and games Discord detected being played, newest first.
+   recent:     Vec<Game>,
+   played:     Vec<Game>,
+   /// Portrait art from Steam by Steam app ID (`None`: Steam has none).
+   portraits:  BTreeMap<String, Option<String>>,
+   /// The recents as a grid (`true`) or as a list.
+   grid:       bool,
+   /// Steam's portrait posters (`true`) or Discord's square icons.
+   posters:    bool,
+   /// Whether the accent outline's SVGs are filed with Sunbird, so they can
+   /// be drawn in colour (see [`Paint::Accent`]).
+   filed:      bool,
+   page:       Option<Page>,
+   pages:      u64,
+   _send_hook: Option<SendHook>,
+   /// The account bar button, kept so it stays.
+   _account:   Option<(Node, Mounted)>,
+   /// The status its tooltip shows.
+   account_shown: String,
+}
+
+impl State {
+   /// The game that will be shown, with its name and icon if known.
+   fn active_game(&self) -> Option<Game> {
+      let id = self.config.active_id()?;
+      if id == self.config.searched.id {
+         Some(self.config.searched.clone())
+      } else if id == self.looked_up.id {
+         Some(self.looked_up.clone())
+      } else {
+         Some(Game {
+            id: id.to_owned(),
+            ..Game::default()
+         })
+      }
+   }
+
+   /// `game` with what the detectable list knows filled in.
+   fn known(&self, game: &Game) -> Game {
+      let found = self
+         .search
+         .games
+         .as_ref()
+         .and_then(|games| games.iter().find(|known| known.id == game.id));
+      let mut out = game.clone();
+      if let Some(found) = found {
+         if out.name.is_empty() {
+            out.name = found.name.clone();
+         }
+         if out.icon.is_empty() {
+            out.icon = found.icon.clone();
+         }
+         out.steam = found.steam.clone();
+      }
+      out
+   }
+
+   /// The art for `game` and whether it's a portrait: Steam's poster when
+   /// posters are on and Steam has one, else Discord's square icon.
+   fn poster(&self, game: &Game) -> Option<(String, bool)> {
+      if self.posters
+         && let Some(Some(url)) = self.portraits.get(&game.steam)
+      {
+         return Some((url.clone(), true));
+      }
+      game.icon_url().map(|url| (url, false))
+   }
+}
+
+thread_local! {
+   static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+   STATE.with_borrow_mut(|state| state.as_mut().map(f))
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn read(key: &str) -> Option<Value> {
+   storage::get(key).and_then(|text| Value::parse(&text))
+}
+
+fn save(key: &str, json: &str) {
+   if storage::set(key, json).is_err() {
+      write(Level::Warn, &format!("custom-game-activity: could not save {key}"));
+   }
+}
+
+fn field(value: &Value, key: &str) -> String {
+   value
+      .get(key)
+      .and_then(|v| v.text().or_else(|| v.unsigned().map(|n| n.to_string())))
+      .unwrap_or_default()
+}
+
+/// Discord Application IDs are snowflakes: 17 to 20 digits.
+fn valid_id(id: &str) -> bool {
+   (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `text` as a JSON string literal.
+fn quote(text: &str) -> String {
+   let mut out = String::with_capacity(text.len() + 2);
+   out.push('"');
+   for c in text.chars() {
+      match c {
+         '"' => out.push_str("\\\""),
+         '\\' => out.push_str("\\\\"),
+         '\n' => out.push_str("\\n"),
+         '\r' => out.push_str("\\r"),
+         '\t' => out.push_str("\\t"),
+         c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+         c => out.push(c),
+      }
+   }
+   out.push('"');
+   out
+}
+
+/// `text` for a URL's query string.
+fn url_encode(text: &str) -> String {
+   let mut out = String::with_capacity(text.len() * 3);
+   for b in text.bytes() {
+      if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+         out.push(char::from(b));
+      } else {
+         out.push_str(&format!("%{b:02X}"));
+      }
+   }
+   out
+}
+
+fn save_games(key: &str, games: &[Game]) {
+   let list = games.iter().map(Game::to_json).collect::<Vec<_>>().join(",");
+   save(key, &format!("[{list}]"));
+}
+
+fn load_games(key: &str) -> Vec<Game> {
+   read(key)
+      .map(|list| {
+         list
+            .items()
+            .iter()
+            .map(Game::from_json)
+            .filter(|game| valid_id(&game.id))
+            .collect()
+      })
+      .unwrap_or_default()
+}
+
+/// Puts `game` first in `list`, once, keeping at most [`RECENTS`].
+fn remember(list: &mut Vec<Game>, game: &Game) -> bool {
+   if list.first().is_some_and(|first| first.id == game.id && first.name == game.name) {
+      return false;
+   }
+   list.retain(|known| known.id != game.id);
+   list.insert(0, Game {
+      steam: String::new(),
+      ..game.clone()
+   });
+   list.truncate(RECENTS);
+   true
+}
+
+/// "17:57" or "1:14:56", as Discord shows elapsed time.
+fn elapsed(ms: u64) -> String {
+   let seconds = ms / 1000;
+   let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+   if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
+/// A notification banner naming the plugin, with `picture` on its left when
+/// given. WASM banners have no accent colour, duration or close handle, so
+/// unlike the JS version they all look alike and close on their own.
+fn banner(title: &str, body: &str, picture: Option<&str>) {
+   write(Level::Info, &format!("[CustomRPC] {title}: {body}"));
+   let body = (!body.is_empty()).then(|| body.to_owned());
+   match picture {
+      Some(url) => notify_picture(title, body.as_deref(), false, url, PictureShape::Square),
+      None => notify(title, body.as_deref(), false),
+   }
+}
+
+/// The name the profile will show: the custom title, else the game's name.
+fn shown_name(game: &Game, title: &str) -> String {
+   [title.trim(), game.name.as_str()]
+      .into_iter()
+      .find(|name| !name.is_empty())
+      .map_or_else(|| format!("Application ID {}", game.id), str::to_owned)
+}
+
+/// "Game status set · <name>": the game's thumbnail on the left, then its
+/// badge line and how to apply, roughly as it will look on the profile.
+fn show_preview(game: &Game, detail: &str, platform: &str, title: &str) {
+   let mut badge = badge_line(platform);
+   if !detail.is_empty() {
+      badge.push_str("  •  ");
+      badge.push_str(detail);
+   }
+   banner(
+      &format!("Game status set · {}", shown_name(game, title)),
+      &format!("{badge}\n{APPLY_REMINDER}"),
+      game.icon_url().as_deref(),
+   );
+}
+
+/// Previews the game that will be shown, if there is one, with the current
+/// platform and title. Returns whether there was one.
+fn preview_active(detail: &str) -> bool {
+   let found = with(|state| {
+      state
+         .active_game()
+         .map(|game| (game, state.config.platform.clone(), state.config.title.clone()))
+   })
+   .flatten();
+   match found {
+      Some((game, platform, title)) => {
+         show_preview(&game, detail, &platform, &title);
+         true
+      },
+      None => false,
+   }
+}
+
+async fn get_json(url: String) -> Result<Value, String> {
+   let response = fetch(Request {
+      method: Method::Get,
+      url,
+      headers: vec![],
+      body: None,
+   })
+   .await
+   .map_err(|err| format!("{err:?}"))?;
+   if response.status >= 400 {
+      return Err(format!("HTTP {}", response.status));
+   }
+   Value::parse(&String::from_utf8_lossy(&response.body))
+      .ok_or_else(|| "Unexpected response".to_owned())
+}
+
+/// Discord's list of detectable games, downloaded once. `quiet` skips the
+/// "Searching…" banner, for the download the menu starts on its own.
+async fn detectable_games(quiet: bool) -> Result<(), String> {
+   // Already on its way: wait for that download instead of starting another.
+   while with(|state| state.search.loading).unwrap_or(false) {
+      sleep(200).await;
+   }
+   let skip = with(|state| {
+      if state.search.games.is_some() {
+         return true;
+      }
+      state.search.loading = true;
+      state.search.failed = false;
+      false
+   });
+   if skip.unwrap_or(true) {
+      return Ok(());
+   }
+   if !quiet {
+      banner("Searching…", "Downloading Discord's game database (first search only)...", None);
+   }
+   let list = get_json("https://discord.com/api/v10/applications/detectable".to_owned()).await;
+   with(|state| {
+      state.search.loading = false;
+      state.search.failed = list.is_err();
+   });
+   let list = list?;
+   if with(|state| state.search.games.is_some()).unwrap_or(true) {
+      return Ok(());
+   }
+   // Keep only what the plugin uses; the full objects take several MB.
+   let games = list
+      .items()
+      .iter()
+      .filter_map(|item| {
+         // The detectable list calls the icon `icon_hash`; /rpc calls it `icon`.
+         let mut icon = field(item, "icon_hash");
+         if icon.is_empty() {
+            icon = field(item, "icon");
+         }
+         let steam = item
+            .get("third_party_skus")
+            .map(|skus| skus.items())
+            .unwrap_or_default()
+            .iter()
+            .find(|sku| field(sku, "distributor") == "steam")
+            .map(|sku| field(sku, "id"))
+            .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or_default();
+         let game = Game {
+            id: field(item, "id"),
+            name: field(item, "name"),
+            icon,
+            steam,
+         };
+         (!game.id.is_empty() && !game.name.is_empty()).then_some(game)
+      })
+      .collect::<Vec<_>>();
+   if games.is_empty() {
+      return Err("Unexpected detectable response".to_owned());
+   }
+   with(|state| state.search.games = Some(games));
+   Ok(())
+}
+
+/// The game's name and icon from Discord's /rpc endpoint, if it answers.
+async fn rpc_game(id: &str) -> Option<Game> {
+   let data = get_json(format!("https://discord.com/api/v10/applications/{id}/rpc"))
+      .await
+      .ok()?;
+   Some(Game {
+      id: id.to_owned(),
+      name: field(&data, "name"),
+      icon: field(&data, "icon"),
+      ..Game::default()
+   })
+}
+
+/// Finds a manual ID's name and icon, in the downloaded list or from Discord.
+async fn look_up(id: String) {
+   let known = with(|state| {
+      if state.looked_up.id == id {
+         return Some(state.looked_up.clone());
+      }
+      state
+         .search
+         .games
+         .as_ref()
+         .and_then(|games| games.iter().find(|game| game.id == id))
+         .cloned()
+   })
+   .flatten();
+   let game = match known {
+      Some(game) => game,
+      None => rpc_game(&id).await.unwrap_or(Game {
+         id,
+         ..Game::default()
+      }),
+   };
+   with(|state| state.looked_up = game);
+}
+
+/// Picks saved by older versions (JS 1.13.0–1.13.2, Rust before this one)
+/// have no icon: fetch it once and save it.
+async fn backfill_icon(id: String) {
+   let Some(found) = rpc_game(&id).await else {
+      return;
+   };
+   if found.icon.is_empty() {
+      return;
+   }
+   let updated = with(|state| {
+      (state.config.searched.id == id).then(|| {
+         state.config.searched.icon = found.icon;
+         state.config.searched.clone()
+      })
+   })
+   .flatten();
+   if let Some(game) = updated {
+      save("searchedGame", &game.to_json());
+      refresh_page();
+   }
+}
+
+/// Fetches Steam's portrait art for the recents that don't have it yet.
+async fn fetch_portraits() {
+   let games = with(|state| {
+      state
+         .recent
+         .iter()
+         .chain(&state.played)
+         .map(|game| state.known(game))
+         .collect::<Vec<_>>()
+   })
+   .unwrap_or_default();
+   fetch_portraits_for(&games).await;
+}
+
+/// Fetches Steam's portrait art for `games` that don't have it yet, in one
+/// request to Steam's store API. Does nothing while square art is chosen.
+async fn fetch_portraits_for(games: &[Game]) {
+   let wanted = with(|state| {
+      if !state.posters {
+         return vec![];
+      }
+      let mut ids = games
+         .iter()
+         .map(|game| game.steam.clone())
+         .filter(|steam| !steam.is_empty() && !state.portraits.contains_key(steam))
+         .collect::<Vec<_>>();
+      ids.sort();
+      ids.dedup();
+      ids
+   })
+   .unwrap_or_default();
+   if wanted.is_empty() {
+      return;
+   }
+   let ids = wanted
+      .iter()
+      .map(|id| format!(r#"{{"appid":{id}}}"#))
+      .collect::<Vec<_>>()
+      .join(",");
+   let input = format!(
+      r#"{{"ids":[{ids}],"context":{{"language":"english","country_code":"US"}},"data_request":{{"include_assets":true}}}}"#
+   );
+   let url = format!(
+      "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
+      url_encode(&input)
+   );
+   let mut found = BTreeMap::new();
+   // On a failed request nothing is recorded, so it's asked again next time
+   // instead of being taken as "Steam has no art".
+   let Ok(data) = get_json(url).await else {
+      return;
+   };
+   {
+      for item in data.get("response").and_then(|r| r.get("store_items")).map(|i| i.items()).unwrap_or_default() {
+         let appid = field(&item, "appid");
+         let Some(assets) = item.get("assets") else {
+            continue;
+         };
+         let format = field(&assets, "asset_url_format");
+         let capsule = field(&assets, "library_capsule");
+         if !format.is_empty() && !capsule.is_empty() {
+            found.insert(
+               appid,
+               format!(
+                  "https://shared.akamai.steamstatic.com/store_item_assets/{}",
+                  format.replace("${FILENAME}", &capsule)
+               ),
+            );
+         }
+      }
+   }
+   with(|state| {
+      for id in wanted {
+         let url = found.remove(&id);
+         state.portraits.insert(id, url);
+      }
+   });
+}
+
+// ---------------------------------------------------------------------------
+// Presence rewrite
+// ---------------------------------------------------------------------------
+
+/// The presence update `d` with the chosen game in it, or `None` to keep it.
+/// Real games Discord detected are noted for the menu's recents on the way.
+fn rewrite(d: &str) -> Option<String> {
+   with(|state| {
+      let payload = Value::parse(d)?;
+      let current = payload.get("activities").map(|a| a.items()).unwrap_or_default();
+      let is_game = |item: &Value| item.get("type").and_then(|t| t.integer()) == Some(0);
+      let active = state.config.active_id().map(str::to_owned);
+
+      for item in current.iter().filter(|item| is_game(item)) {
+         let played = Game {
+            id: field(item, "application_id"),
+            name: field(item, "name"),
+            ..Game::default()
+         };
+         if valid_id(&played.id)
+            && Some(&played.id) != active.as_ref()
+            && remember(&mut state.played, &played)
+         {
+            save_games("recentPlayed", &state.played);
+         }
+      }
+
+      let config = &state.config;
+      if !config.enabled {
+         return None;
+      }
+      let active = active?;
+      if config.real_first
+         && current
+            .iter()
+            .any(|item| is_game(item) && field(item, "application_id") != active)
+      {
+         return None;
+      }
+
+      let name = [
+         // Discord refuses an activity name over 128 characters.
+         config.title.trim().chars().take(128).collect(),
+         if config.searched.id == active { config.searched.name.clone() } else { String::new() },
+         if state.looked_up.id == active { state.looked_up.name.clone() } else { String::new() },
+      ]
+      .into_iter()
+      .find(|name| !name.is_empty())
+      .unwrap_or_else(|| "Game".to_owned());
+
+      // Keep the elapsed timer from resetting on every presence update.
+      if state.started.0 != active {
+         state.started = (active.clone(), now());
+      }
+
+      let mut activity = format!(
+         r#"{{"application_id":{},"name":{},"type":0,"timestamps":{{"start":{}}}"#,
+         quote(&active),
+         quote(&name),
+         state.started.1,
+      );
+      if !config.platform.is_empty() {
+         activity.push_str(&format!(r#","platform":{}"#, quote(&config.platform)));
+      }
+      activity.push('}');
+
+      // Replace only "Playing" activities; keep custom status (type 4), Spotify, etc.
+      let mut list = vec![activity];
+      list.extend(current.iter().filter(|item| !is_game(item)).map(Value::to_text));
+      payload
+         .set("activities", &format!("[{}]", list.join(",")))
+         .then(|| payload.to_text())
+   })
+   .flatten()
+}
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+
+fn node(tag: u32, component: &Component) -> Result<Node, String> {
+   Node::create(tag, component).map_err(|err| err.name().to_owned())
+}
+
+fn stack(gap: Space, align: Align, horizontal: bool, wrap: bool) -> Result<Node, String> {
+   let stack = Stack {
+      gap,
+      align,
+      wrap,
+   };
+   node(STATIC, &if horizontal { Component::Row(stack) } else { Component::Column(stack) })
+}
+
+fn column(gap: Space) -> Result<Node, String> {
+   stack(gap, Align::Stretch, false, false)
+}
+
+fn row(gap: Space) -> Result<Node, String> {
+   stack(gap, Align::Center, true, false)
+}
+
+fn colored(value: &str, style: TextStyle, color: Option<u32>) -> Result<Node, String> {
+   node(STATIC, &Component::Text(Text {
+      value: value.to_owned(),
+      style,
+      color,
+   }))
+}
+
+fn text(value: &str, style: TextStyle) -> Result<Node, String> {
+   colored(value, style, None)
+}
+
+/// How a frame's line is drawn.
+#[derive(Clone, Copy)]
+enum Paint {
+   /// The recents divider's faint grey.
+   Faint,
+   /// `color`, bolder. Sunbird only draws icons in its grey, but it files
+   /// each icon's SVG under a path named for the SVG's hash, and a picture
+   /// loaded from that path keeps the SVG's own colours. So the pieces are
+   /// drawn once as icons (`filed: false`, briefly grey) to file them, then
+   /// as pictures (`filed: true`).
+   Accent { color: u32, filed: bool },
+}
+
+/// Where Sunbird files an icon's SVG (runtime-desktop icons.rs `register`):
+/// its FNV-1a hash.
+fn filed_path(svg: &str) -> String {
+   let hash = svg
+      .bytes()
+      .fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3));
+   format!("sunbird/icons/{hash:016x}.svg")
+}
+
+/// A frame piece: 24x24, its line through the middle of the box, so pieces
+/// meet seamlessly side by side (icons and pictures stack without gaps).
+#[derive(Clone, Copy)]
+enum Piece {
+   Across,
+   Down,
+   /// A side line on the piece's left edge instead of its middle, so a
+   /// frame's left side can sit on the page's margin.
+   DownFlush,
+   /// ┬ and ┴: where a divider meets the top and bottom edges.
+   TeeDown,
+   TeeUp,
+   /// A quarter circle joining the middles of two edges, as an SVG arc.
+   Corner(&'static str),
+}
+
+fn piece_svg(piece: Piece, paint: Paint) -> String {
+   let (color, opacity, width) = match paint {
+      Paint::Faint => ("currentColor".to_owned(), "0.28", 1.2_f32),
+      Paint::Accent { color, .. } => (format!("#{color:06X}"), "1", 2.0),
+   };
+   let from = 12.0 - width / 2.0;
+   let shape = match piece {
+      Piece::Across => {
+         format!(r#"<rect x="0" y="{from}" width="24" height="{width}" fill="{color}" fill-opacity="{opacity}"/>"#)
+      },
+      Piece::Down => {
+         format!(r#"<rect x="{from}" y="0" width="{width}" height="24" fill="{color}" fill-opacity="{opacity}"/>"#)
+      },
+      Piece::DownFlush => {
+         format!(r#"<rect x="0" y="0" width="{width}" height="24" fill="{color}" fill-opacity="{opacity}"/>"#)
+      },
+      // One path each, so the crossing isn't painted twice (darker).
+      Piece::TeeDown => {
+         let to = from + width;
+         format!(
+            r#"<path d="M0 {from}H24V{to}H{to}V24H{from}V{to}H0z" fill="{color}" fill-opacity="{opacity}"/>"#
+         )
+      },
+      Piece::TeeUp => {
+         let to = from + width;
+         format!(
+            r#"<path d="M0 {from}H{from}V0H{to}V{from}H24V{to}H0z" fill="{color}" fill-opacity="{opacity}"/>"#
+         )
+      },
+      Piece::Corner(arc) => {
+         format!(
+            r#"<path d="{arc}" fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="{opacity}"/>"#
+         )
+      },
+   };
+   format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">{shape}</svg>"#)
+}
+
+fn frame_piece(piece: Piece, paint: Paint) -> Result<Node, String> {
+   let svg = piece_svg(piece, paint);
+   match paint {
+      Paint::Accent { filed: true, .. } => picture(filed_path(&svg), 20, 20),
+      _ => node(STATIC, &Component::Icon(Icon::Svg(svg))),
+   }
+}
+
+const TOP_LEFT: Piece = Piece::Corner("M12 24A12 12 0 0 1 24 12");
+const TOP_RIGHT: Piece = Piece::Corner("M0 12A12 12 0 0 1 12 24");
+const BOTTOM_LEFT: Piece = Piece::Corner("M24 12A12 12 0 0 1 12 0");
+const BOTTOM_RIGHT: Piece = Piece::Corner("M12 0A12 12 0 0 1 0 12");
+/// The left corners for a side on the piece's left edge ([`Piece::DownFlush`]):
+/// the same rounding, then a straight run to meet the middle of the edge.
+const TOP_LEFT_FLUSH: Piece = Piece::Corner("M0.6 24A12 12 0 0 1 12.6 12H24");
+const BOTTOM_LEFT_FLUSH: Piece = Piece::Corner("M0.6 0A12 12 0 0 0 12.6 12H24");
+
+/// A frame's top or bottom: a corner, `across` straight pieces, a corner.
+fn frame_edge(left: Piece, across: u32, right: Piece, paint: Paint) -> Result<Node, String> {
+   let line = row(Space::None)?;
+   line.insert(&frame_piece(left, paint)?, None);
+   for _ in 0..across {
+      line.insert(&frame_piece(Piece::Across, paint)?, None);
+   }
+   line.insert(&frame_piece(right, paint)?, None);
+   Ok(line)
+}
+
+/// A gapless vertical line about `height` pixels tall.
+fn rule(height: u32, paint: Paint) -> Result<Node, String> {
+   rule_of(Piece::Down, height, paint)
+}
+
+fn rule_of(piece: Piece, height: u32, paint: Paint) -> Result<Node, String> {
+   let rule = column(Space::None)?;
+   for _ in 0..(height / 20).max(2) {
+      rule.insert(&frame_piece(piece, paint)?, None);
+   }
+   Ok(rule)
+}
+
+/// A faint vertical rule about `height` pixels tall, as between recents.
+fn vertical_rule(height: u32) -> Result<Node, String> {
+   rule(height, Paint::Faint)
+}
+
+/// `content` inside a rounded box `wide` x `tall` pieces (20px each). The
+/// box is a column inside a row, so it takes the edges' width.
+fn framed(content: &Node, wide: u32, tall: u32, align: Align, paint: Paint) -> Result<Node, String> {
+   let frame = column(Space::None)?;
+   frame.insert(&frame_edge(TOP_LEFT, wide - 2, TOP_RIGHT, paint)?, None);
+   let middle = row(Space::None)?;
+   middle.insert(&rule(tall * 20, paint)?, None);
+   let inner = stack(Space::None, align, false, false)?;
+   // An empty picture exactly as wide as the edges between the corners, so
+   // the right side lands under the right corner (the row doesn't stretch
+   // what's between its sides).
+   inner.insert(&picture(String::new(), (wide - 2) * 20, 1)?, None);
+   inner.insert(content, None);
+   middle.insert(&inner, None);
+   middle.insert(&rule(tall * 20, paint)?, None);
+   frame.insert(&middle, None);
+   frame.insert(&frame_edge(BOTTOM_LEFT, wide - 2, BOTTOM_RIGHT, paint)?, None);
+   let fit = row(Space::None)?;
+   fit.insert(&frame, None);
+   let place = stack(Space::None, align, false, false)?;
+   place.insert(&fit, None);
+   Ok(place)
+}
+
+/// The two panes of the top frame, in 20px pieces: with the corners and the
+/// divider, 46 pieces, about the sections' width.
+const LIVE_PANE: u32 = 27;
+const STATUS_PANE: u32 = 16;
+/// The "PREVIEW" pill beside "Live Activity": Discord's neutral grey.
+const PREVIEW_PILL: u32 = 0x4E_50_58;
+
+/// One rounded frame split into panes side by side, each `(content, width
+/// in pieces)`, with a divider between them that meets the top and bottom
+/// edges in ┬ and ┴. The sides are `tall` pieces high. Its left side sits on
+/// the frame's left edge (so on the page's margin); its right side, in the
+/// middle of the last piece, lands on the right margin when the frame is 10px
+/// wider than the page.
+fn framed_split(panes: &[(Node, u32)], tall: u32, paint: Paint) -> Result<Node, String> {
+   let edge = |left: Piece, tee: Piece, right: Piece| -> Result<Node, String> {
+      let line = row(Space::None)?;
+      line.insert(&frame_piece(left, paint)?, None);
+      for (at, (_, width)) in panes.iter().enumerate() {
+         if at > 0 {
+            line.insert(&frame_piece(tee, paint)?, None);
+         }
+         for _ in 0..*width {
+            line.insert(&frame_piece(Piece::Across, paint)?, None);
+         }
+      }
+      line.insert(&frame_piece(right, paint)?, None);
+      Ok(line)
+   };
+   let frame = column(Space::None)?;
+   frame.insert(&edge(TOP_LEFT_FLUSH, Piece::TeeDown, TOP_RIGHT)?, None);
+   let middle = row(Space::None)?;
+   middle.insert(&rule_of(Piece::DownFlush, tall * 20, paint)?, None);
+   for (content, width) in panes {
+      let inner = stack(Space::None, Align::Start, false, false)?;
+      // An empty picture exactly as wide as the pane, so the next line lands
+      // under its ┬ (the row doesn't stretch what's between its lines).
+      inner.insert(&picture(String::new(), width * 20, 1)?, None);
+      inner.insert(content, None);
+      middle.insert(&inner, None);
+      middle.insert(&rule(tall * 20, paint)?, None);
+   }
+   frame.insert(&middle, None);
+   frame.insert(&edge(BOTTOM_LEFT_FLUSH, Piece::TeeUp, BOTTOM_RIGHT)?, None);
+   let fit = row(Space::None)?;
+   fit.insert(&frame, None);
+   let place = stack(Space::None, Align::Start, false, false)?;
+   place.insert(&fit, None);
+   Ok(place)
+}
+
+/// The gap between search results, both across and between rows.
+const RESULT_GAP: Space = Space::Xl;
+/// The search box's width in frame pieces: the same 46 as the top frame.
+const RESULTS_PANE: u32 = 44;
+
+/// About how many rows the results wrap to. Each is its art, then its name
+/// as a button (text plus 16px padding each side). Measured on screen,
+/// "Call of Duty" is a 93px button, about 5.1px a character; 5.8 leaves a
+/// little room so a guess errs towards a taller box.
+///
+/// The box's content is as wide as it wants (it sits in a row), so a
+/// wrapping stack would never wrap: the results are split into rows here.
+/// Returns how many results go on each row.
+fn result_rows(names: &[String]) -> Vec<usize> {
+   let room = (RESULTS_PANE * 20 - 40) as f32;
+   let gap = 24.0;
+   let mut rows = vec![];
+   let (mut count, mut used) = (0, 0.0);
+   for name in names {
+      let width = PREDICTION_ART as f32 + 4.0 + 32.0 + 5.8 * name.chars().count() as f32;
+      if count > 0 && used + gap + width > room {
+         rows.push(count);
+         (count, used) = (0, 0.0);
+      }
+      used += if count > 0 { gap + width } else { width };
+      count += 1;
+   }
+   if count > 0 {
+      rows.push(count);
+   }
+   rows
+}
+
+/// The longest a result's name gets before it's cut short with "…", so one
+/// result always fits on a row.
+const RESULT_NAME_MAX: usize = 60;
+
+fn result_name(name: &str) -> String {
+   if name.chars().count() <= RESULT_NAME_MAX {
+      return name.to_owned();
+   }
+   let cut: String = name.chars().take(RESULT_NAME_MAX - 1).collect();
+   format!("{}…", cut.trim_end())
+}
+
+/// `content` in a rounded box as wide as the page, like a search bar's
+/// dropdown: `rows` rows of results under a label, or one line if `rows` is 0
+/// (a note).
+fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
+   let art = PREDICTION_ART;
+   // Label line, its gap, then the rows and the gaps between them.
+   let height = if rows == 0 { 19 } else { 25 + rows * art + (rows - 1) * 24 };
+   let tall = (height + 12).div_ceil(20).max(2);
+   let padded = column(Space::None)?;
+   padded.insert(&picture(String::new(), 0, 6)?, None);
+   padded.insert(content, None);
+   framed_split(&[(pane(&padded, LIVE_X - 20)?, RESULTS_PANE)], tall, Paint::Faint)
+}
+
+/// `content` in a start-aligned column, so a row in it keeps its natural
+/// width. (A stretched row makes a column inside it take 100% of the row,
+/// which shoves its other items about.)
+fn unstretched(content: &Node) -> Result<Node, String> {
+   let holder = stack(Space::None, Align::Start, false, false)?;
+   holder.insert(content, None);
+   Ok(holder)
+}
+
+/// Where the live pane's content starts, from the frame's left edge: 26px in
+/// from the line on its left, which is on the frame's edge, so 6px past its
+/// 20px side piece. The status pane's content is 16px past the divider's
+/// piece, which the line runs through the middle of: 26px too.
+const LIVE_X: u32 = 26;
+
+/// A pane of the top frame: its content, `pad` past the piece on its left.
+fn pane(content: &Node, pad: u32) -> Result<Node, String> {
+   let padded = row(Space::None)?;
+   padded.insert(&picture(String::new(), pad, 0)?, None);
+   padded.insert(content, None);
+   Ok(padded)
+}
+
+/// How wide the status labels' column is (icon, gap, "Status Priority").
+const STATUS_LABEL_W: u32 = 132;
+
+/// What's active, for the Status Details pane: icon, label, value and the
+/// value's colour, if any.
+fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)> {
+   let config = &state.config;
+   let source = match state.active_game() {
+      None => "Nothing picked",
+      Some(game) if game.id == config.searched.id => "Game search",
+      Some(_) => "Application ID",
+   };
+   let title = config.title.trim();
+   vec![
+      (
+         icon(POWER),
+         "Status",
+         if config.enabled { "On" } else { "Off" }.to_owned(),
+         Some(if config.enabled { GREEN } else { 0x80_84_8E }),
+      ),
+      (icon(SEARCH), "Source", source.to_owned(), None),
+      (
+         shrink(platform_icon(&config.platform)),
+         "Platform",
+         platform_name(&config.platform).unwrap_or("None").to_owned(),
+         None,
+      ),
+      (
+         icon(PEN),
+         "Title",
+         if title.is_empty() { "Official name".to_owned() } else { format!("“{title}”") },
+         None,
+      ),
+      (
+         icon(GAMEPAD),
+         "Status Priority",
+         if config.real_first { "Real games first" } else { "Custom game first" }.to_owned(),
+         None,
+      ),
+   ]
+}
+
+/// The status lines as a small table: icon and grey label, a faint vertical
+/// line, then the value. Every row is 20px (an icon's height) with no gap,
+/// so the line's pieces meet into one unbroken line down the table.
+fn status_grid(lines: &[(Icon, &'static str, String, Option<u32>)]) -> Result<Node, String> {
+   // Start-aligned, not stretched: each row keeps its own width, so the
+   // label cell's blank holds it to exactly STATUS_LABEL_W.
+   let table = stack(Space::None, Align::Start, false, false)?;
+   for (glyph, label, value, color) in lines {
+      let line = row(Space::None)?;
+      // The label column, held to one width so the line runs straight.
+      let name_cell = column(Space::None)?;
+      name_cell.insert(&picture(String::new(), STATUS_LABEL_W, 0)?, None);
+      let name = row(Space::Sm)?;
+      name.insert(&node(STATIC, &Component::Icon(glyph.clone()))?, None);
+      name.insert(&text(label, TextStyle::Muted)?, None);
+      name_cell.insert(&name, None);
+      line.insert(&name_cell, None);
+      line.insert(&frame_piece(Piece::Down, Paint::Faint)?, None);
+      line.insert(&picture(String::new(), 6, 0)?, None);
+      line.insert(&colored(value, TextStyle::Body, *color)?, None);
+      table.insert(&line, None);
+   }
+   Ok(table)
+}
+
+/// The platforms in one line, sharing the width equally: each an 80px
+/// square around its logo (the most that fits ten across) with its name
+/// under it. The selected one's square is outlined in its platform's colour
+/// and its name is a badge in that colour (Sunbird's buttons only come in
+/// blue, grey and red); the rest are faint squares with grey buttons.
+///
+/// Until `filed`, every square is drawn in its platform's colour as icons
+/// (grey for a moment), so Sunbird files all of them for later pictures.
+fn platform_grid(platform: &str, filed: bool) -> Result<Node, String> {
+   let line = node(STATIC, &Component::Scroll(Scroll {
+      max_height: None,
+      columns:    PLATFORMS.len() as u8,
+   }))?;
+   for (at, (value, label)) in (0u32..).zip(PLATFORMS) {
+      let cell = stack(Space::Sm, Align::Center, false, false)?;
+      let logo = node(STATIC, &Component::Icon(platform_icon(value)))?;
+      let picked = value == platform;
+      let color = platform_color(value);
+      let paint = if !filed || picked { Paint::Accent { color, filed } } else { Paint::Faint };
+      cell.insert(&framed(&logo, 4, 2, Align::Center, paint)?, None);
+      // Every name is the same kind of button, the selected one highlighted
+      // (Sunbird's highlight is always blurple; the square carries the
+      // platform's colour). Sunbird draws a button's label, never its icon.
+      cell.insert(&node(PLATFORM_BASE + at, &button_component(label, GAMEPAD, ButtonStyle::Secondary, picked))?, None);
+      line.insert(&cell, None);
+   }
+   Ok(line)
+}
+
+fn glyph(path: &str) -> Result<Node, String> {
+   node(STATIC, &Component::Icon(icon(path)))
+}
+
+fn button_component(label: &str, path: &str, style: ButtonStyle, active: bool) -> Component {
+   Component::Button(Button {
+      label: label.to_owned(),
+      icon: Some(icon(path)),
+      style,
+      active,
+      disabled: false,
+   })
+}
+
+fn button(tag: u32, label: &str, path: &str, style: ButtonStyle) -> Result<Node, String> {
+   node(tag, &button_component(label, path, style, false))
+}
+
+fn input(tag: u32, initial: &str, placeholder: &str, style: InputStyle) -> Result<Node, String> {
+   node(tag, &Component::Input(Input {
+      initial: initial.to_owned(),
+      placeholder: placeholder.to_owned(),
+      style,
+      multiline: false,
+   }))
+}
+
+fn toggle(tag: u32, label: &str, on: bool) -> Result<Node, String> {
+   node(tag, &Component::Toggle(Toggle {
+      label: label.to_owned(),
+      on,
+   }))
+}
+
+fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+   node(STATIC, &Component::Image(Image {
+      url,
+      width,
+      height,
+   }))
+}
+
+/// A section: an uppercase label over its rows, like Discord's settings.
+fn section(label: &str) -> Result<Node, String> {
+   let block = column(Space::Sm)?;
+   block.insert(&text(label, TextStyle::Label)?, None);
+   Ok(block)
+}
+
+/// A text box with its button on the right.
+fn field_row(field: &Node, button: &Node) -> Result<Node, String> {
+   let line = row(Space::Sm)?;
+   line.insert(field, None);
+   line.insert(button, None);
+   Ok(line)
+}
+
+/// A switch with a muted line under it: the block and its switch. Sunbird doesn't flip a switch on its own (only
+/// checkboxes), so the switch is kept and redrawn with the new value.
+fn switch_block(tag: u32, label: &str, on: bool, note: &str) -> Result<(Node, Node), String> {
+   let block = column(Space::Xs)?;
+   let switch = toggle(tag, label, on)?;
+   block.insert(&switch, None);
+   block.insert(&text(note, TextStyle::Muted)?, None);
+   Ok((block, switch))
+}
+
+const ENABLED_LABEL: &str = "Show my custom game";
+const REAL_GAMES_LABEL: &str = "Let real games take over";
+
+/// Discord's coloured badge, or plain text on a build without one.
+fn badge(label: &str, color: u32) -> Result<Node, String> {
+   Node::create_badge(STATIC, &Badge {
+      text:  label.to_owned(),
+      color: Some(color),
+   })
+   .or_else(|_| text(label, TextStyle::Body))
+}
+
+// ---------------------------------------------------------------------------
+// Settings: the switch, and the way into the menu
+// ---------------------------------------------------------------------------
+
+fn define_settings(config: &Config) {
+   define(&[
+      Spec {
+         key:         ENABLED_KEY.to_owned(),
+         title:       "Show my custom game".to_owned(),
+         description: Some(
+            "Changes show after you set your status to Idle once. You can switch back right after. \
+             If you flip the switch in the menu, this one may still show the old position; \
+             the menu's switch is always right."
+               .to_owned(),
+         ),
+         kind:        Kind::Switch(SwitchSpec {
+            default: config.enabled,
+            holds:   None,
+         }),
+      },
+      Spec {
+         key:         OPEN_KEY.to_owned(),
+         title:       "Open menu".to_owned(),
+         description: Some(
+            "Pick a game, a platform badge and a title. Also in the account bar at the bottom left."
+               .to_owned(),
+         ),
+         kind:        Kind::Button(Some(icon(JOYSTICK))),
+      },
+   ]);
+}
+
+// ---------------------------------------------------------------------------
+// The menu
+// ---------------------------------------------------------------------------
+
+/// What the "now playing" card draws, like the activity card on a profile.
+struct CardView {
+   enabled:  bool,
+   game:     Option<Game>,
+   platform: String,
+   title:    String,
+   since:    Option<u64>,
+}
+
+impl CardView {
+   fn of(state: &State) -> Self {
+      let game = state.active_game().map(|game| state.known(&game));
+      let since = game
+         .as_ref()
+         .filter(|game| state.started.0 == game.id)
+         .map(|_| state.started.1);
+      Self {
+         enabled: state.config.enabled,
+         game,
+         platform: state.config.platform.clone(),
+         title: state.config.title.clone(),
+         since,
+      }
+   }
+
+   /// The green line: the elapsed time and how to apply a change, or how to
+   /// start it showing.
+   fn time(&self) -> String {
+      self.since.map_or_else(
+         || "Set your status to Idle once to show it".to_owned(),
+         |since| format!("{} · Changed something? Set Idle once", elapsed(now().saturating_sub(since))),
+      )
+   }
+
+   /// The card's rows, and the timer text to keep ticking.
+   fn parts(&self) -> Result<(Vec<Node>, Option<Node>), String> {
+      let Some(game) = &self.game else {
+         return Ok((
+            vec![
+               text("No game selected", TextStyle::Heading)?,
+               text("Search for a game below, or pick one from your recents.", TextStyle::Muted)?,
+            ],
+            None,
+         ));
+      };
+
+      // "Playing on Xbox" and its icon, or why it isn't showing.
+      let header = row(Space::Xs)?;
+      if self.enabled {
+         // Discord's own font, at the size the logo beside it is drawn.
+         let line = badge_line(&self.platform).replace(" (no console badge)", "");
+         header.insert(&text(&line, TextStyle::Body)?, None);
+         header.insert(&node(STATIC, &Component::Icon(shrink(platform_icon(&self.platform))))?, None);
+      } else {
+         header.insert(&text("Turned off · not showing on your profile", TextStyle::Muted)?, None);
+      }
+
+      let body = row(Space::Md)?;
+      if let Some(url) = game.icon_url() {
+         body.insert(&picture(url, CARD_ART, CARD_ART)?, None);
+      }
+      let info = column(Space::Xs)?;
+      info.insert(&text(&shown_name(game, &self.title), TextStyle::Heading)?, None);
+      let clock = row(Space::Xs)?;
+      clock.insert(&glyph(GAMEPAD)?, None);
+      let timer = colored(&self.time(), TextStyle::Body, Some(GREEN))?;
+      clock.insert(&timer, None);
+      info.insert(&clock, None);
+      if !self.title.trim().is_empty() && !game.name.is_empty() {
+         info.insert(&text(&format!("Custom title for {}", game.name), TextStyle::Muted)?, None);
+      }
+      body.insert(&info, None);
+
+      let tags = row(Space::Sm)?;
+      if let Some(name) = platform_name(&self.platform) {
+         tags.insert(&badge(name, platform_color(&self.platform))?, None);
+      }
+      tags.insert(&text(&format!("ID {}", game.id), TextStyle::Muted)?, None);
+
+      Ok((vec![header, body, tags], Some(timer)))
+   }
+}
+
+fn open(generation: u64) -> Result<(), String> {
+   let (view, enabled, manual, platform, title, real_first, grid, posters, filed) = with(|state| {
+      (
+         CardView::of(state),
+         state.config.enabled,
+         state.config.manual.clone(),
+         state.config.platform.clone(),
+         state.config.title.clone(),
+         state.config.real_first,
+         state.grid,
+         state.posters,
+         state.filed,
+      )
+   })
+   .ok_or("not started")?;
+
+   let root = node(ROOT, &Component::Column(Stack {
+      gap: Space::Lg,
+      align: Align::Stretch,
+      wrap: false,
+   }))?;
+
+   // Now playing: one frame split in two, the live preview on the left and
+   // what's active on the right. Both panes' contents are swapped on refresh;
+   // the frame stays.
+   let now_playing = column(Space::Sm)?;
+   let card = column(Space::Sm)?;
+   let (parts, timer) = view.parts()?;
+   for part in &parts {
+      card.insert(part, None);
+   }
+   let live_title = row(Space::Sm)?;
+   live_title.insert(&text("Live Activity", TextStyle::Heading)?, None);
+   live_title.insert(&badge("PREVIEW", PREVIEW_PILL)?, None);
+   let status = column(Space::None)?;
+   let lines = with(|state| status_lines(state)).unwrap_or_default();
+   let status_grid = status_grid(&lines)?;
+   status.insert(&status_grid, None);
+   // The titles sit above the frame, each starting on its rectangle's left
+   // line: "Live Activity" on the page margin (like "Show my custom game"),
+   // "Status Details" on the divider (in the middle of its piece).
+   let titles = row(Space::None)?;
+   let first = stack(Space::None, Align::Start, false, false)?;
+   first.insert(&picture(String::new(), 20 * LIVE_PANE + 30, 0)?, None);
+   first.insert(&live_title, None);
+   titles.insert(&first, None);
+   titles.insert(&text("Status Details", TextStyle::Heading)?, None);
+   now_playing.insert(&unstretched(&titles)?, None);
+   now_playing.insert(
+      &framed_split(
+         &[(pane(&card, LIVE_X - 20)?, LIVE_PANE), (pane(&status, 16)?, STATUS_PANE)],
+         7,
+         Paint::Faint,
+      )?,
+      None,
+   );
+   let (block, enabled_switch) = switch_block(
+      ENABLED,
+      ENABLED_LABEL,
+      enabled,
+      "Turn it off to go back to your normal activity.",
+   )?;
+   now_playing.insert(&block, None);
+   root.insert(&now_playing, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+
+   // Game: search with predictions, then recents
+   let game = section("GAME")?;
+   game.insert(
+      &field_row(
+         &input(SEARCH_INPUT, "", "Search games, e.g. Halo or Minecraft", InputStyle::Search)?,
+         &button(SEARCH_BUTTON, "Search", SEARCH, ButtonStyle::Primary)?,
+      )?,
+      None,
+   );
+   game.insert(&options_row(grid, posters)?, None);
+   let predictions = column(Space::Xs)?;
+   game.insert(&predictions, None);
+   let recents = column(Space::Md)?;
+   game.insert(&recents, None);
+   root.insert(&game, None);
+
+   let manual_block = section("OR USE AN APPLICATION ID")?;
+   manual_block.insert(
+      &field_row(
+         // Grand Theft Auto VI's ID in Discord's detectable games list.
+         &input(MANUAL_INPUT, &manual, "Example: 1445160676522856458", InputStyle::Plain)?,
+         &button(MANUAL_BUTTON, "Use ID", ID_CARD, ButtonStyle::Secondary)?,
+      )?,
+      None,
+   );
+   root.insert(&manual_block, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+
+   // Display: the badge, the title, real games
+   let display = section("PLATFORM BADGE")?;
+   // The grid is rebuilt on refresh, so the coloured outline follows the pick.
+   let platform_area = column(Space::None)?;
+   let grid = platform_grid(&platform, filed)?;
+   platform_area.insert(&grid, None);
+   display.insert(&platform_area, None);
+   root.insert(&display, None);
+
+   let title_block = section("CUSTOM TITLE")?;
+   title_block.insert(
+      &field_row(
+         &input(TITLE_INPUT, &title, "Leave blank for the official name", InputStyle::Plain)?,
+         &button(TITLE_BUTTON, "Apply", PEN, ButtonStyle::Secondary)?,
+      )?,
+      None,
+   );
+   root.insert(&title_block, None);
+   let (block, real_switch) = switch_block(
+      REAL_GAMES,
+      REAL_GAMES_LABEL,
+      real_first,
+      "When Discord detects a game you're actually playing, show that instead.",
+   )?;
+   root.insert(&block, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+
+   // How to apply, and where it works
+   let footer = column(Space::Sm)?;
+   let apply = row(Space::Sm)?;
+   apply.insert(&glyph(REFRESH)?, None);
+   apply.insert(&text(APPLY_TEXT, TextStyle::Body)?, None);
+   footer.insert(&apply, None);
+   let support = row(Space::Sm)?;
+   support.insert(&glyph(MONITOR)?, None);
+   support.insert(&text(SUPPORT_TEXT, TextStyle::Muted)?, None);
+   footer.insert(&support, None);
+   root.insert(&footer, None);
+
+   // About, as the JS plugin's header and notices gave it.
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+   let about = column(Space::Sm)?;
+   let heading = row(Space::Xs)?;
+   heading.insert(&glyph(INFO)?, None);
+   heading.insert(&text("ABOUT", TextStyle::Label)?, None);
+   about.insert(&heading, None);
+   about.insert(
+      &text(
+         &format!("{PAGE_TITLE} · v{} Rust edition · by the_steb", env!("CARGO_PKG_VERSION")),
+         TextStyle::Body,
+      )?,
+      None,
+   );
+   about.insert(&text(ABOUT_TEXT, TextStyle::Muted)?, None);
+   about.insert(&text(REPO, TextStyle::Muted)?, None);
+   root.insert(&about, None);
+
+   let mounted = open_page(PAGE_TITLE, &root).map_err(|err| err.name().to_owned())?;
+   with(|state| {
+      state.page = Some(Page {
+         _mounted: mounted,
+         _root: root,
+         generation,
+         card,
+         parts,
+         timer,
+         status,
+         status_grid: Some(status_grid),
+         enabled_switch,
+         real_switch,
+         drawn_recent: vec![],
+         drawn_played: vec![],
+         title_draft: title.clone(),
+         predictions,
+         predicted: vec![],
+         recents,
+         recent: vec![],
+         platform_area,
+         platform_grid: Some(grid),
+         query: String::new(),
+         manual,
+         typed_at: 0,
+         waiting: false,
+         shown: vec![],
+      });
+   });
+   refresh_page();
+   Ok(())
+}
+
+/// Redraws the card, the platform buttons and the recents.
+fn refresh_page() {
+   refresh_account();
+   with(|state| {
+      let view = CardView::of(state);
+      let lines = status_lines(state);
+      let (enabled, real_first) = (state.config.enabled, state.config.real_first);
+      let platform = state.config.platform.clone();
+      let recent = state.recent.iter().map(|game| state.known(game)).collect::<Vec<_>>();
+      let played = state.played.iter().map(|game| state.known(game)).collect::<Vec<_>>();
+      let posters = |games: &[Game]| {
+         games
+            .iter()
+            .map(|game| (game.clone(), state.poster(game)))
+            .collect::<Vec<_>>()
+      };
+      let (recent, played) = (posters(&recent), posters(&played));
+      let grid = state.grid;
+      let filed = state.filed;
+      let Some(page) = state.page.as_mut() else {
+         return;
+      };
+
+      for old in page.parts.drain(..) {
+         page.card.remove(&old);
+      }
+      if let Ok((parts, timer)) = view.parts() {
+         for part in &parts {
+            page.card.insert(part, None);
+         }
+         page.parts = parts;
+         page.timer = timer;
+      }
+
+      let _ = page.enabled_switch.update(&Component::Toggle(Toggle {
+         label: ENABLED_LABEL.to_owned(),
+         on:    enabled,
+      }));
+      let _ = page.real_switch.update(&Component::Toggle(Toggle {
+         label: REAL_GAMES_LABEL.to_owned(),
+         on:    real_first,
+      }));
+
+      if let Ok(fresh) = status_grid(&lines) {
+         if let Some(old) = page.status_grid.take() {
+            page.status.remove(&old);
+         }
+         page.status.insert(&fresh, None);
+         page.status_grid = Some(fresh);
+      }
+
+      if let Ok(fresh) = platform_grid(&platform, filed) {
+         if let Some(old) = page.platform_grid.take() {
+            page.platform_area.remove(&old);
+         }
+         page.platform_area.insert(&fresh, None);
+         page.platform_grid = Some(fresh);
+      }
+
+      for old in page.recent.drain(..) {
+         page.recents.remove(&old);
+      }
+      page.drawn_recent = recent.iter().map(|(game, _)| game.id.clone()).collect();
+      page.drawn_played = played.iter().map(|(game, _)| game.id.clone()).collect();
+      if (!recent.is_empty() || !played.is_empty())
+         && let Ok(label) = text("RECENTS", TextStyle::Label)
+      {
+         page.recents.insert(&label, None);
+         page.recent.push(label);
+      }
+      for (label, base, games) in [
+         ("Your custom games", RECENT_BASE, &recent),
+         ("Games you played", PLAYED_BASE, &played),
+      ] {
+         if games.is_empty() {
+            continue;
+         }
+         let Ok(block) = shelf(label, base, games, grid) else {
+            continue;
+         };
+         page.recents.insert(&block, None);
+         page.recent.push(block);
+      }
+   });
+}
+
+/// A two-way switch: Discord's segmented control, or its dropdown on a build
+/// without one. Picking sends `input` with the value.
+fn two_way(tag: u32, options: [(&str, &str); 2], picked: &str) -> Result<Node, String> {
+   let select = Select {
+      entries:  options
+         .iter()
+         .map(|(value, label)| {
+            SelectEntry {
+               value: (*value).to_owned(),
+               label: (*label).to_owned(),
+            }
+         })
+         .collect(),
+      selected: Some(picked.to_owned()),
+   };
+   Node::create_segmented(tag, &select)
+      .or_else(|_| Node::create_select(tag, &select))
+      .map_err(|err| err.name().to_owned())
+}
+
+/// "Layout: Grid | List" and "Art: Square | Poster", under the search box.
+fn options_row(grid: bool, posters: bool) -> Result<Node, String> {
+   let line = row(Space::Lg)?;
+   for (label, control) in [
+      ("Layout", two_way(VIEW_SWITCH, [("grid", "Grid"), ("list", "List")], if grid { "grid" } else { "list" })?),
+      (
+         "Art",
+         two_way(
+            ART_SWITCH,
+            [("square", "Square"), ("poster", "Poster")],
+            if posters { "poster" } else { "square" },
+         )?,
+      ),
+   ] {
+      let option = row(Space::Sm)?;
+      option.insert(&text(label, TextStyle::Muted)?, None);
+      option.insert(&control, None);
+      line.insert(&option, None);
+   }
+   Ok(line)
+}
+
+/// One game in a grid: its art, its full name, then its buttons.
+fn tile(game: &Game, art: Option<&(String, bool)>, buttons: &[Node]) -> Result<Node, String> {
+   let item = stack(Space::Xs, Align::Center, false, false)?;
+   if let Some((url, portrait)) = art {
+      let height = if *portrait { POSTER_H } else { POSTER_W };
+      item.insert(&picture(url.clone(), POSTER_W, height)?, None);
+   }
+   let name = if game.name.is_empty() { "Unknown game" } else { &game.name };
+   item.insert(&text(name, TextStyle::Body)?, None);
+   let line = row(Space::Xs)?;
+   for button in buttons {
+      line.insert(button, None);
+   }
+   item.insert(&line, None);
+   Ok(item)
+}
+
+
+/// `tiles` side by side, [`GRID_COLUMNS`] to a row, with a vertical rule
+/// between neighbours. A scroll with columns lays its children out that way,
+/// since a column on its own takes the full width; each tile sits in a row
+/// with its rule so the rule keeps its own narrow width. The last row is
+/// filled so its games keep the same width.
+fn grid_of(tiles: Vec<Node>, height: u32) -> Result<Node, String> {
+   let grid = node(STATIC, &Component::Scroll(Scroll {
+      max_height: None,
+      columns:    GRID_COLUMNS,
+   }))?;
+   let columns = usize::from(GRID_COLUMNS);
+   let filler = (columns - tiles.len() % columns) % columns;
+   for (at, tile) in tiles.iter().enumerate() {
+      let cell = column(Space::None)?;
+      let line = stack(Space::Sm, Align::Center, true, false)?;
+      line.insert(tile, None);
+      let last_in_row = at % columns == columns - 1 || at + 1 == tiles.len();
+      if !last_in_row {
+         line.insert(&vertical_rule(height)?, None);
+      }
+      cell.insert(&line, None);
+      grid.insert(&cell, None);
+   }
+   for _ in 0..filler {
+      grid.insert(&column(Space::Xs)?, None);
+   }
+   Ok(grid)
+}
+
+/// One recents group: as a grid, posters side by side with the name and the
+/// Load / Remove buttons under each; as a list, one game per row with its
+/// buttons after its name.
+fn shelf(
+   label: &str,
+   base: u32,
+   games: &[(Game, Option<(String, bool)>)],
+   grid: bool,
+) -> Result<Node, String> {
+   let block = column(Space::Sm)?;
+   let heading = row(Space::Xs)?;
+   heading.insert(&glyph(CLOCK)?, None);
+   heading.insert(&text(label, TextStyle::Body)?, None);
+   block.insert(&heading, None);
+
+   let load = |at: u32| node(base + at, &button_component("Load", GAMEPAD, ButtonStyle::Primary, false));
+   let remove = |at: u32| {
+      node(base + REMOVE_OFFSET + at, &button_component("Remove", GAMEPAD, ButtonStyle::Secondary, false))
+   };
+   let name_of = |game: &Game| {
+      if game.name.is_empty() { "Unknown game".to_owned() } else { game.name.clone() }
+   };
+
+   if grid {
+      let mut tiles = Vec::with_capacity(games.len());
+      for (at, (game, poster)) in (0u32..).zip(games) {
+         tiles.push(tile(game, poster.as_ref(), &[load(at)?, remove(at)?])?);
+      }
+      // The art, the name and the buttons under it.
+      let tallest = games
+         .iter()
+         .map(|(_, poster)| if poster.as_ref().is_some_and(|(_, portrait)| *portrait) { POSTER_H } else { POSTER_W })
+         .max()
+         .unwrap_or(POSTER_W);
+      block.insert(&grid_of(tiles, tallest + 60)?, None);
+   } else {
+      let list = column(Space::Sm)?;
+      for (at, (game, poster)) in (0u32..).zip(games) {
+         let line = row(Space::Md)?;
+         if let Some((url, portrait)) = poster {
+            let height = if *portrait { PREDICTION_ART * 3 / 2 } else { PREDICTION_ART };
+            line.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
+         }
+         let info = column(Space::Xs)?;
+         info.insert(&text(&name_of(game), TextStyle::Body)?, None);
+         info.insert(&text(&format!("ID {}", game.id), TextStyle::Muted)?, None);
+         line.insert(&info, None);
+         line.insert(&load(at)?, None);
+         line.insert(&remove(at)?, None);
+         list.insert(&line, None);
+      }
+      block.insert(&list, None);
+   }
+   Ok(block)
+}
+
+/// The id of the game drawn at `at` on a recents shelf. Buttons resolve
+/// through what was drawn, not the live list, since "Games you played" can
+/// grow while the menu is open.
+fn drawn_id(state: &State, base: u32, at: u32) -> Option<String> {
+   let page = state.page.as_ref()?;
+   let drawn = if base == RECENT_BASE { &page.drawn_recent } else { &page.drawn_played };
+   drawn.get(at as usize).cloned()
+}
+
+/// Takes a game off a recents list.
+fn forget(base: u32, tag: u32) {
+   with(|state| {
+      let Some(id) = drawn_id(state, base, tag - base - REMOVE_OFFSET) else {
+         return;
+      };
+      let (list, key) = if base == RECENT_BASE {
+         (&mut state.recent, "recentCustom")
+      } else {
+         (&mut state.played, "recentPlayed")
+      };
+      list.retain(|game| game.id != id);
+      save_games(key, list);
+   });
+   refresh_page();
+}
+
+fn set_view(grid: bool) {
+   with(|state| state.grid = grid);
+   save("recentsView", if grid { "\"grid\"" } else { "\"list\"" });
+   refresh_page();
+}
+
+async fn set_art(posters: bool) {
+   with(|state| state.posters = posters);
+   save("artStyle", if posters { "\"poster\"" } else { "\"square\"" });
+   refresh_page();
+   if posters {
+      fetch_portraits().await;
+      refresh_page();
+   }
+}
+
+/// The detectable games matching `query`, best first: an exact match, then
+/// names starting with it, then shorter names.
+fn matches_for(games: &[Game], query: &str) -> Vec<usize> {
+   let mut found = games
+      .iter()
+      .enumerate()
+      .filter(|(_, game)| game.name.to_lowercase().contains(query))
+      .map(|(at, game)| (at, game.name.to_lowercase()))
+      .collect::<Vec<_>>();
+   found.sort_by_key(|(_, name)| (name != query, !name.starts_with(query), name.len()));
+   found.into_iter().map(|(at, _)| at).collect()
+}
+
+/// Redraws the predictions under the search box for what it holds now.
+fn predict() {
+   with(|state| {
+      let query = state
+         .page
+         .as_ref()
+         .map(|page| page.query.trim().to_lowercase())
+         .unwrap_or_default();
+      let chosen = state.config.searched.id.clone();
+      let shown = match state.search.games.as_deref() {
+         Some(games) if query.chars().count() >= 2 => {
+            matches_for(games, &query)
+               .into_iter()
+               .take(PREDICTED)
+               .map(|at| games[at].clone())
+               .collect::<Vec<_>>()
+         },
+         _ => vec![],
+      };
+      let Some(page) = state.page.as_mut() else {
+         return;
+      };
+      for old in page.predicted.drain(..) {
+         page.predictions.remove(&old);
+      }
+      let note = if !shown.is_empty() || query.chars().count() < 2 {
+         None
+      } else if state.search.games.is_some() {
+         Some("No games match.")
+      } else if state.search.failed {
+         Some("Couldn't load Discord's game list. Press Search to try again.")
+      } else {
+         Some("Loading games…")
+      };
+      if let Some(note) = note
+         && let Ok(line) = text(note, TextStyle::Muted)
+         && let Ok(boxed) = results_box(&line, 0)
+      {
+         page.predictions.insert(&boxed, None);
+         page.predicted.push(boxed);
+      }
+      // Compact chips (small square art + the name as a button), side by
+      // side and wrapping, in a rounded box like a search bar's dropdown.
+      // They look nothing like the recents' poster tiles, so the two don't
+      // mix.
+      let names = shown.iter().map(|game| result_name(&game.name)).collect::<Vec<_>>();
+      let layout = result_rows(&names);
+      if !shown.is_empty()
+         && let Ok(chips) = stack(RESULT_GAP, Align::Start, false, false)
+      {
+         let mut lines = layout.iter().copied();
+         let mut left = 0;
+         let mut line: Option<Node> = None;
+         for (at, (game, name)) in (0u32..).zip(shown.iter().zip(&names)) {
+            if left == 0 {
+               if let Some(done) = line.take() {
+                  chips.insert(&done, None);
+               }
+               left = lines.next().unwrap_or(usize::MAX);
+               line = row(RESULT_GAP).ok();
+            }
+            left -= 1;
+            let (Some(current), Ok(chip)) = (&line, row(Space::Xs)) else {
+               continue;
+            };
+            if let Some(url) = game.icon_url()
+               && let Ok(art) = picture(url, PREDICTION_ART, PREDICTION_ART)
+            {
+               chip.insert(&art, None);
+            }
+            let picked = game.id == chosen;
+            if let Ok(pick) = node(
+               PREDICT_BASE + at,
+               &button_component(name, GAMEPAD, ButtonStyle::Pill, picked),
+            ) {
+               chip.insert(&pick, None);
+            }
+            current.insert(&chip, None);
+         }
+         if let Some(done) = line.take() {
+            chips.insert(&done, None);
+         }
+         if let Ok(block) = column(Space::Sm)
+            && let Ok(label) = text("SEARCH RESULTS", TextStyle::Label)
+         {
+            block.insert(&label, None);
+            block.insert(&chips, None);
+            if let Ok(boxed) = results_box(&block, layout.len() as u32) {
+               page.predictions.insert(&boxed, None);
+               page.predicted.push(boxed);
+            }
+         }
+      }
+      page.shown = shown;
+   });
+}
+
+/// Makes `game` the shown game, remembers it, and says so.
+fn choose(game: Game, detail: &str) {
+   let settings = with(|state| {
+      state.config.searched = Game {
+         steam: String::new(),
+         ..game.clone()
+      };
+      state.looked_up = game.clone();
+      if remember(&mut state.recent, &game) {
+         save_games("recentCustom", &state.recent);
+      }
+      (state.config.platform.clone(), state.config.title.clone())
+   });
+   let Some((platform, title)) = settings else {
+      return;
+   };
+   save("searchedGame", &game.to_json());
+   show_preview(&game, detail, &platform, &title);
+   refresh_page();
+   predict();
+}
+
+/// The Search button and Enter: the next best match for what's typed.
+async fn search() {
+   let raw = with(|state| state.page.as_ref().map(|page| page.query.trim().to_owned()))
+      .flatten()
+      .unwrap_or_default();
+   let query = raw.to_lowercase();
+   if query.is_empty() {
+      banner("Nothing to search", "Type a game name in the search box first.", None);
+      return;
+   }
+   if let Err(err) = detectable_games(false).await {
+      banner("Search failed", &format!("Search failed: {err}"), None);
+      return;
+   }
+   let next = with(|state| {
+      let search = &mut state.search;
+      if search.query != query {
+         search.matches = matches_for(search.games.as_deref().unwrap_or_default(), &query);
+         search.query = query;
+         search.index = 0;
+      } else if !search.matches.is_empty() {
+         search.index = (search.index + 1) % search.matches.len();
+      }
+      let games = search.games.as_ref()?;
+      let &at = search.matches.get(search.index)?;
+      Some((games[at].clone(), search.index + 1, search.matches.len()))
+   })
+   .flatten();
+   match next {
+      Some((game, number, total)) => choose(game, &format!("Match {number} of {total}")),
+      None => banner("No matches", &format!("No games found matching '{raw}'."), None),
+   }
+}
+
+/// Typing in the search box: the predictions update once typing pauses.
+async fn typed(text: String) {
+   let start = with(|state| {
+      let page = state.page.as_mut()?;
+      page.query = text;
+      page.typed_at = now();
+      (!page.waiting).then(|| {
+         page.waiting = true;
+         page.generation
+      })
+   })
+   .flatten();
+   let Some(generation) = start else {
+      return;
+   };
+   if detectable_games(true).await.is_err() {
+      write(Level::Warn, "custom-game-activity: couldn't load the game list");
+   }
+   loop {
+      sleep(TYPING_PAUSE_MS as u32).await;
+      let settled = with(|state| {
+         let page = state.page.as_mut().filter(|page| page.generation == generation)?;
+         let quiet = now().saturating_sub(page.typed_at) >= TYPING_PAUSE_MS;
+         if quiet {
+            page.waiting = false;
+         }
+         Some(quiet)
+      })
+      .flatten();
+      match settled {
+         Some(true) => break,
+         Some(false) => {},
+         None => return,
+      }
+   }
+   predict();
+}
+
+async fn use_manual() {
+   let raw = with(|state| state.page.as_ref().map(|page| page.manual.trim().to_owned()))
+      .flatten()
+      .unwrap_or_default();
+   if raw.is_empty() {
+      banner("No Game ID", "Paste an Application ID in the box first.", None);
+      return;
+   }
+   if !valid_id(&raw) {
+      banner("Invalid Game ID", BAD_ID, None);
+      return;
+   }
+   with(|state| {
+      state.config.manual = raw.clone();
+      state.config.searched = Game::default();
+   });
+   save("manualId", &quote(&raw));
+   save("searchedGame", &Game::default().to_json());
+   look_up(raw).await;
+   let game = with(|state| {
+      let game = state.looked_up.clone();
+      if remember(&mut state.recent, &game) {
+         save_games("recentCustom", &state.recent);
+      }
+      game
+   });
+   preview_active("Manual ID");
+   refresh_page();
+   if game.is_some() {
+      fetch_portraits().await;
+      refresh_page();
+   }
+}
+
+/// Makes the typed title the one shown.
+fn apply_title() {
+   let title = with(|state| {
+      // Discord refuses an activity name over 128 characters.
+      let draft: String = state.page.as_ref()?.title_draft.trim().chars().take(128).collect();
+      state.config.title = draft.clone();
+      Some(draft)
+   })
+   .flatten();
+   if let Some(title) = &title {
+      save("title", &quote(title));
+   }
+   let custom = with(|state| !state.config.title.trim().is_empty()).unwrap_or(false);
+   if !preview_active(if custom { "Custom title" } else { "Official title" }) {
+      banner("No game selected", "Pick a game first, then apply your title.", None);
+   }
+   refresh_page();
+}
+
+fn set_platform(at: usize) {
+   let Some(&(value, _)) = PLATFORMS.get(at) else {
+      return;
+   };
+   with(|state| state.config.platform = value.to_owned());
+   save("platform", &quote(value));
+   refresh_page();
+   // Preview the new badge on the chosen game.
+   preview_active("");
+}
+
+/// The switch on the menu and the one in settings both land here. Sunbird
+/// keeps showing what the settings switch was last set to there, so after a
+/// flip on the menu the two can disagree until the settings one is touched.
+fn set_enabled(on: bool) {
+   with(|state| {
+      state.config.enabled = on;
+      // Turned off, the game stops showing: turned back on, its timer
+      // starts over instead of counting the time it was off.
+      if !on {
+         state.started = (String::new(), 0);
+      }
+   });
+   save(ENABLED_KEY, if on { "true" } else { "false" });
+   refresh_page();
+   if !on {
+      banner("Custom game off", "Custom game turned off. Set your status to Idle once to clear it.", None);
+   } else if !preview_active("Turned on") {
+      banner("Custom game on", "Pick a game to show it.", None);
+   }
+}
+
+/// Opens the menu, loads what it shows, then keeps its timer ticking for as
+/// long as it stays open. A page still held from before is closed first:
+/// Sunbird keeps only the newest page's close callback, so if another page
+/// opened over ours we never hear it close, and refusing to reopen would
+/// leave the menu stuck until restart.
+async fn show_page() {
+   let Some((generation, stale)) = with(|state| {
+      state.pages += 1;
+      (state.pages, state.page.take())
+   }) else {
+      return;
+   };
+   // Dropped outside `with`: closing it may call back into the host.
+   drop(stale);
+   if let Err(err) = open(generation) {
+      write(Level::Warn, &format!("custom-game-activity: open page failed: {err}"));
+      toast("Couldn't open the menu on this Discord build.");
+      return;
+   }
+   // Once the menu has drawn the selected outline as icons, Sunbird has
+   // filed their SVGs, so they can now be drawn in colour (Paint::Accent).
+   if with(|state| !state.filed).unwrap_or(false) {
+      sleep(300).await;
+      with(|state| state.filed = true);
+      refresh_page();
+   }
+   // The game list names the recents, links them to Steam and feeds the
+   // predictions; then Steam's portrait art.
+   if detectable_games(true).await.is_ok() {
+      refresh_page();
+   }
+   fetch_portraits().await;
+   refresh_page();
+   loop {
+      sleep(1000).await;
+      let alive = with(|state| {
+         let view = CardView::of(state);
+         let page = state.page.as_ref().filter(|page| page.generation == generation)?;
+         if let (Some(timer), Some(_)) = (&page.timer, view.since) {
+            let _ = timer.update(&Component::Text(Text {
+               value: view.time(),
+               style: TextStyle::Body,
+               color: Some(GREEN),
+            }));
+         }
+         Some(())
+      })
+      .flatten();
+      if alive.is_none() {
+         return;
+      }
+   }
+}
+
+/// The account-bar button's label, which Sunbird shows as its tooltip: on or
+/// off, and what's being shown and how it was picked.
+fn account_label(state: &State) -> String {
+   let config = &state.config;
+   if !config.enabled {
+      return format!("{PAGE_TITLE}: Off");
+   }
+   let Some(game) = state.active_game() else {
+      return format!("{PAGE_TITLE}: On · No game picked");
+   };
+   let method = if game.id == config.searched.id { "Game search" } else { "Application ID" };
+   let mut label = format!(
+      "{PAGE_TITLE}: On · {} · {method}",
+      shown_name(&state.known(&game), &config.title)
+   );
+   if !config.title.trim().is_empty() {
+      label.push_str(" · Custom title");
+   }
+   if let Some(platform) = platform_name(&config.platform) {
+      label.push_str(" · ");
+      label.push_str(platform);
+   }
+   if config.real_first {
+      label.push_str(" · Real games take over");
+   }
+   label
+}
+
+/// Brings the account-bar button's tooltip up to date. Sunbird builds the
+/// tooltip when the button goes up, so a new label alone may not reach it:
+/// when the status changes, the button is put up again with the new one.
+fn refresh_account() {
+   let Some((label, old)) = with(|state| {
+      let label = account_label(state);
+      if label == state.account_shown || state._account.is_none() {
+         return None;
+      }
+      state.account_shown = label.clone();
+      Some((label, state._account.take()))
+   })
+   .flatten() else {
+      return;
+   };
+   // Taken down and put up outside `with`: both call into the host.
+   drop(old);
+   let fresh = account_button(&label);
+   with(|state| state._account = fresh);
+}
+
+fn account_button(label: &str) -> Option<(Node, Mounted)> {
+   let button = node(ACCOUNT_BUTTON, &button_component(label, JOYSTICK, ButtonStyle::Icon, false))
+      .ok()?;
+   match mount("account-actions", &button) {
+      Ok(mounted) => Some((button, mounted)),
+      Err(err) => {
+         write(
+            Level::Info,
+            &format!("custom-game-activity: no account bar button: {}", err.name()),
+         );
+         None
+      },
+   }
+}
+
+/// The game a recents button stands for.
+fn recent_at(base: u32, tag: u32) -> Option<Game> {
+   with(|state| {
+      let id = drawn_id(state, base, tag - base)?;
+      let list = if base == RECENT_BASE { &state.recent } else { &state.played };
+      list.iter().find(|game| game.id == id).map(|game| state.known(game))
+   })
+   .flatten()
+}
+
+// ---------------------------------------------------------------------------
+// Plugin
+// ---------------------------------------------------------------------------
+
+struct CustomGameActivity;
+
+#[sunbird_sdk::plugin(
+   grants: [gateway_send, http],
+   platform: "desktop",
+   description: "Show any game as your Playing status, with game search, console badges and custom titles",
+   version: "2.0.0",
+   author: "the_steb",
+)]
+impl Plugin for CustomGameActivity {
+   async fn init() -> Result<(), String> {
+      let config = Config::load();
+      let manual = config
+         .active_id()
+         .filter(|id| *id != config.searched.id)
+         .map(str::to_owned);
+      let backfill = (!config.searched.id.is_empty() && config.searched.icon.is_empty())
+         .then(|| config.searched.id.clone());
+      let hook = intercept(0, 3).map_err(|err| format!("presence hook refused: {err:?}"))?;
+      define_settings(&config);
+      let mut recent = load_games("recentCustom");
+      if recent.is_empty() && !config.searched.id.is_empty() {
+         recent.push(config.searched.clone());
+      }
+      STATE.set(Some(State {
+         config,
+         search: Search::default(),
+         looked_up: Game::default(),
+         started: (String::new(), 0),
+         recent,
+         played: load_games("recentPlayed"),
+         portraits: BTreeMap::new(),
+         grid: read("recentsView").and_then(|v| v.text()).as_deref() != Some("list"),
+         posters: read("artStyle").and_then(|v| v.text()).as_deref() != Some("square"),
+         filed: false,
+         page: None,
+         pages: 0,
+         _send_hook: Some(hook),
+         _account: account_button(PAGE_TITLE),
+         account_shown: PAGE_TITLE.to_owned(),
+      }));
+      if let Some(id) = manual {
+         look_up(id).await;
+      }
+      if let Some(id) = backfill {
+         backfill_icon(id).await;
+      }
+      refresh_account();
+      Ok(())
+   }
+
+   async fn setting_changed(key: String, value: Setting) {
+      if let (ENABLED_KEY, Setting::Switch(on)) = (key.as_str(), value) {
+         set_enabled(on);
+      }
+   }
+
+   async fn setting_pressed(key: String) {
+      if key == OPEN_KEY {
+         show_page().await;
+      }
+   }
+
+   async fn ui_event(tag: u32, event: Event, _place: Place) {
+      handle(tag, event).await;
+   }
+
+   fn gateway_send(_tag: u32, op: u32, d: String) -> Verdict {
+      if op != 3 {
+         return Verdict::Keep;
+      }
+      rewrite(&d).map_or(Verdict::Keep, Verdict::Replace)
+   }
+}
+
+/// What a press, toggle or typing on the menu does.
+async fn handle(tag: u32, event: Event) {
+   match (tag, event) {
+      (ROOT, Event::Dismissed) => {
+         with(|state| state.page = None);
+      },
+      (ACCOUNT_BUTTON, Event::Press) => show_page().await,
+      (ENABLED, Event::Toggled(on)) => set_enabled(on),
+      (REAL_GAMES, Event::Toggled(on)) => {
+         with(|state| state.config.real_first = on);
+         save("realGamesFirst", if on { "true" } else { "false" });
+         refresh_page();
+      },
+      (SEARCH_INPUT, Event::Input(text)) => typed(text).await,
+      (SEARCH_INPUT, Event::Submit(text)) => {
+         with(|state| {
+            if let Some(page) = state.page.as_mut() {
+               page.query = text;
+            }
+         });
+         search().await;
+      },
+      (SEARCH_BUTTON, Event::Press) => search().await,
+      (MANUAL_INPUT, Event::Input(text)) => {
+         with(|state| {
+            if let Some(page) = state.page.as_mut() {
+               page.manual = text;
+            }
+         });
+      },
+      (MANUAL_INPUT, Event::Submit(text)) => {
+         with(|state| {
+            if let Some(page) = state.page.as_mut() {
+               page.manual = text;
+            }
+         });
+         use_manual().await;
+      },
+      (MANUAL_BUTTON, Event::Press) => use_manual().await,
+      // The title only takes effect on Apply or Enter, not as it's typed.
+      (TITLE_INPUT, Event::Input(text)) => {
+         with(|state| {
+            if let Some(page) = state.page.as_mut() {
+               page.title_draft = text;
+            }
+         });
+      },
+      (TITLE_INPUT, Event::Submit(text)) => {
+         with(|state| {
+            if let Some(page) = state.page.as_mut() {
+               page.title_draft = text;
+            }
+         });
+         apply_title();
+      },
+      (TITLE_BUTTON, Event::Press) => apply_title(),
+      (tag, Event::Press) if (PLATFORM_BASE..PLATFORM_BASE + PLATFORMS.len() as u32).contains(&tag) => {
+         set_platform((tag - PLATFORM_BASE) as usize);
+      },
+      (tag, Event::Press) if (PREDICT_BASE..PREDICT_BASE + PREDICTED as u32).contains(&tag) => {
+         let picked = with(|state| {
+            state
+               .page
+               .as_ref()
+               .and_then(|page| page.shown.get((tag - PREDICT_BASE) as usize).cloned())
+         })
+         .flatten();
+         if let Some(game) = picked {
+            choose(game, "From search");
+            fetch_portraits().await;
+            refresh_page();
+         }
+      },
+      (VIEW_SWITCH, Event::Input(value)) => set_view(value != "list"),
+      (ART_SWITCH, Event::Input(value)) => set_art(value != "square").await,
+      (tag, Event::Press)
+         if (RECENT_BASE + REMOVE_OFFSET..RECENT_BASE + REMOVE_OFFSET + RECENTS as u32)
+            .contains(&tag) =>
+      {
+         forget(RECENT_BASE, tag);
+      },
+      (tag, Event::Press)
+         if (PLAYED_BASE + REMOVE_OFFSET..PLAYED_BASE + REMOVE_OFFSET + RECENTS as u32)
+            .contains(&tag) =>
+      {
+         forget(PLAYED_BASE, tag);
+      },
+      (tag, Event::Press) if (RECENT_BASE..RECENT_BASE + RECENTS as u32).contains(&tag) => {
+         if let Some(game) = recent_at(RECENT_BASE, tag) {
+            choose(game, "From your recents");
+         }
+      },
+      (tag, Event::Press) if (PLAYED_BASE..PLAYED_BASE + RECENTS as u32).contains(&tag) => {
+         if let Some(game) = recent_at(PLAYED_BASE, tag) {
+            choose(game, "A game you played");
+         }
+      },
+      _ => {},
+   }
+}

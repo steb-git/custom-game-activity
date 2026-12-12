@@ -1,2 +1,4 @@
 context.md
 Screenshot *.png
+/target/
+/dist/

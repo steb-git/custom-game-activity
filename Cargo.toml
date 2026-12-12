@@ -1,0 +1,19 @@
+[package]
+name    = "custom-game-activity"
+version = "2.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+# Needs a Sunbird with the `gateway-send` interface (newer than v0.8.1).
+sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "27b7f5173fbaec8bda1d695fac4fabe37891c72a" }
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "z"
+panic         = "abort"
+strip         = true
