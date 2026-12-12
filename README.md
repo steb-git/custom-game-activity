@@ -71,7 +71,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
  
 3. **Make it yours (optional)**
    - Choose a console from **Platform** to show a badge.
-   - Type something into **Custom Title Override** if you want a different name to show.
+   - Type something into **Custom Title Override** if you want a different name to show, then tap **Apply Custom Title** to preview it.
  
 4. **Make it show up**
    - Press **Reload**, then close the menu.

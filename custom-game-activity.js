@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.13.3
+// @version 1.13.4
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
@@ -391,6 +391,23 @@ const settings = phoenix.settings.define({
     title: "Custom Title Override (Optional)",
     description: "Leave blank to display the official game title from Discord's database",
     default: "",
+  },
+  applyTitleButton: {
+    type: "button",
+    title: "Apply Custom Title",
+    onPress() {
+      const game = activeGame();
+      if (!game) {
+        warn("No game selected", "Pick a game in Step 2 first, then apply your title.");
+        return;
+      }
+      const custom = (settings.fallbackName || "").trim();
+      showPreview(
+        game,
+        custom ? "Custom title" : "Official title",
+        (custom ? "Title set to " + custom : "Using the official title") + ". " + APPLY_REMINDER
+      );
+    },
   },
   realGamesFirst: {
     type: "switch",
