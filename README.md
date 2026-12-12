@@ -48,8 +48,8 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 - ✏️ **Name it whatever you want**
   Don't like the official title? Swap it for any text you like.
  
-- 🎧 **Your other stuff stays put**
-  Your custom status and Spotify won't disappear, and the "time played" counter keeps going instead of starting over.
+- 🎧 **Your other statuses are safe**
+  Your custom status and Spotify are untouched and won't disappear, and the "time played" counter keeps going instead of starting over.
  
 - 💾 **It remembers your pick**
   Close Discord, open it again, and your game is still there.
@@ -74,7 +74,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
    - Type something into **Custom Title Override** if you want a different name to show, then tap **Apply Custom Title** to preview it.
  
 4. **Make it show up**
-   - Press **Reload**, then close the menu.
+   - Close the menu
    - On the home screen, tap your profile info and set your status to **Idle** once.
    - Want to be Online or Do Not Disturb? Switch back to it after that.
    - That's it! Your game should now show on your profile.
