@@ -8,7 +8,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
  > [!WARNING]
  > This plugin is experimental, and may carry adverse effects (although it's unlikely); thus is provided as a proof of concept, as-is.
 > 
-> This is meant to be used as a fundamental reference about the basics of the Discord Status RPC API in the pretense of education and game development testing purposes, and any use cases that leads to abuse is highly discouraged and is not condoned by the developer of the plugin, and the creators of Sunbird.
+> This is meant to be used as a fundamental reference about the basics of the Discord Status RPC API in the pretense of education and game development testing purposes, and any use cases that leads to abuse is highly discouraged and is not condoned by the developer of the plugin, and the creators of Sunbird. As such, the developer, and the creators of Sunbird will not be liable.
 >
 > Use at your own risk.
  
