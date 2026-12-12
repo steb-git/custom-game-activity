@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.13.2
+// @version 1.13.3
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
@@ -189,7 +189,8 @@ async function getDetectableGames() {
     // Keep only what the plugin uses; the full objects take several MB.
     detectableCache = list
       .filter((g) => g && g.id && typeof g.name === "string")
-      .map((g) => ({ id: String(g.id), name: g.name, icon: typeof g.icon === "string" ? g.icon : "" }));
+      // The detectable list calls the icon `icon_hash`; /rpc calls it `icon`.
+      .map((g) => ({ id: String(g.id), name: g.name, icon: g.icon_hash || g.icon || "" }));
     return detectableCache;
   } finally {
     close();
@@ -417,8 +418,22 @@ if (searchedGame.id) {
   cachedId = searchedGame.id;
   cachedName = searchedGame.name;
   cachedIcon = searchedGame.icon || "";
+  // Picks saved by 1.13.0–1.13.2 have no icon; fetch it once and save it.
+  if (!cachedIcon) backfillIcon(searchedGame.id);
 } else if (manualId()) {
   resolveGameName(manualId());
+}
+
+async function backfillIcon(id) {
+  const url = ["https://discord.com", "api", "v10", "applications", id, "rpc"].join("/");
+  try {
+    const res = await phoenix.fetch(url);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || typeof data.icon !== "string" || searchedGame.id !== id) return;
+    cachedIcon = data.icon;
+    saveSearchedGame({ id: searchedGame.id, name: searchedGame.name, icon: data.icon });
+  } catch (_) {}
 }
 
 /* =====================================================================
