@@ -140,6 +140,22 @@ When you install it, Sunbird lists two permissions. Here's what each one is for:
 
 ---
 
+## Where the pictures come from
+
+The plugin doesn't ship any game art of its own. Everything you see is loaded from public sources when it's needed:
+
+| Picture | Source |
+|---|---|
+| **Square** game icons (search suggestions, recents, the preview card and notifications) | Discord's own app icons, from Discord's CDN (`cdn.discordapp.com`) |
+| **Poster** art (the tall covers in recents) | Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`), only for games Discord links to Steam. Anything without a Steam poster falls back to Discord's square icon. |
+| Platform logos (XBOX, PlayStation, Meta, Android, Apple) | [Simple Icons](https://simpleicons.org), released under CC0 and built into the plugin |
+| Other menu icons (joystick, controller, clock and so on) | Drawn for this plugin |
+
+> [!NOTE]
+> Game art, names and platform logos belong to their respective owners. They're shown only so you can recognise the game or platform you're picking.
+
+---
+
 ## Building it yourself
 
 The Rust source lives right here in the repo (`src/lib.rs`). To build it you'll need:
