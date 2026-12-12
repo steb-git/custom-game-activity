@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.12.0
+// @version 1.13.0
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
@@ -7,13 +7,15 @@
 /* =====================================================================
  * State
  * ===================================================================== */
-let detectableCache = null; // [{ id, name }] once downloaded
+let detectableCache = null; // [{ id, name, icon }] once downloaded
 let lastQuery = "";
 let lastMatches = [];
 let matchIndex = 0;
-let searchedGame = { id: "", name: "" };
+let searchedGame = { id: "", name: "", icon: "" };
 let cachedId = "";
 let cachedName = "";
+let cachedIcon = "";
+let dismissPreview = null; // closes the last preview notification
 let activityStart = { id: "", ts: 0 }; // keeps the "elapsed" timer stable per game
 
 const APPLY_REMINDER = "Press \"Reload\", then change your status to show it (see Step 4).";
@@ -43,6 +45,86 @@ function showNotice(msg) {
   if (phoenix.ui && typeof phoenix.ui.toast === "function") phoenix.ui.toast(msg);
 }
 
+/* =====================================================================
+ * Preview notification: the game's icon, title and badge, as a banner
+ * ===================================================================== */
+const PLATFORM_NAMES = {
+  xbox: "Xbox",
+  ps5: "PS5",
+  ps4: "PS4",
+  meta_quest: "Meta Quest",
+  samsung: "Samsung",
+  desktop: "Desktop",
+  android: "Android",
+  ios: "iOS",
+  embedded: "Embedded",
+};
+// 32-bit ARGB, used for the banner's accent dot.
+const PLATFORM_ACCENTS = {
+  xbox: 0xff107c10,
+  ps5: 0xff0070d1,
+  ps4: 0xff003791,
+  meta_quest: 0xff0081fb,
+  samsung: 0xff1428a0,
+};
+const BLURPLE = 0xff5865f2;
+
+/** Discord's CDN address for a game's icon, or "" when it has none. */
+function iconUrl(id, hash) {
+  if (!id || !hash || !/^[0-9a-f_]+$/i.test(hash)) return "";
+  return "https://cdn.discordapp.com/app-icons/" + id + "/" + hash + ".png?size=128";
+}
+
+/** The badge line as Discord words it. */
+function badgeLine(platform) {
+  return PLATFORM_NAMES[platform] ? "Playing on " + PLATFORM_NAMES[platform] : "Playing (no console badge)";
+}
+
+/**
+ * Shows the game as a notification with its icon, roughly as it will look on
+ * the profile. Falls back to a plain toast with `fallback` where notifications
+ * aren't available.
+ */
+function showPreview(game, detail, fallback, platform) {
+  if (platform === undefined) platform = settings.platform || "";
+  const title = (settings.fallbackName || "").trim() || game.name || "Application ID " + game.id;
+  const body = badgeLine(platform) + (detail ? "  •  " + detail : "") + "\n" + APPLY_REMINDER;
+  if (!phoenix.ui || typeof phoenix.ui.notify !== "function") {
+    showNotice(fallback);
+    return;
+  }
+  phoenix.log.info("[CustomRPC] " + fallback);
+  // One preview at a time, so cycling through matches doesn't stack banners.
+  if (dismissPreview) {
+    try { dismissPreview(); } catch (_) {}
+    dismissPreview = null;
+  }
+  const options = {
+    title: title,
+    body: body,
+    accent: PLATFORM_ACCENTS[platform] || BLURPLE,
+    durationMs: 7000,
+  };
+  const image = iconUrl(game.id, game.icon);
+  if (image) {
+    options.image = image;
+    options.imageShape = "square";
+  }
+  try {
+    dismissPreview = phoenix.ui.notify(options);
+  } catch (_) {
+    showNotice(fallback);
+  }
+}
+
+/** The game that will be shown, with its name and icon if known, or null. */
+function activeGame() {
+  if (searchedGame.id) return searchedGame;
+  const id = manualId();
+  if (!id) return null;
+  return { id: id, name: id === cachedId ? cachedName : "", icon: id === cachedId ? cachedIcon : "" };
+}
+
 /** Discord Application IDs are snowflakes: 17 to 20 digits. */
 function isValidId(id) {
   return /^\d{17,20}$/.test(id);
@@ -68,7 +150,7 @@ async function getDetectableGames() {
   // Keep only what the plugin uses; the full objects take several MB.
   detectableCache = list
     .filter((g) => g && g.id && typeof g.name === "string")
-    .map((g) => ({ id: String(g.id), name: g.name }));
+    .map((g) => ({ id: String(g.id), name: g.name, icon: typeof g.icon === "string" ? g.icon : "" }));
   return detectableCache;
 }
 
@@ -79,10 +161,12 @@ async function resolveGameName(id) {
   if (!id || id === cachedId) return;
   cachedId = id;
   cachedName = "";
+  cachedIcon = "";
   if (detectableCache) {
     const found = detectableCache.find((g) => g.id === id);
     if (found) {
       cachedName = found.name;
+      cachedIcon = found.icon;
       return;
     }
   }
@@ -92,6 +176,7 @@ async function resolveGameName(id) {
     if (!res.ok) return;
     const data = await res.json();
     if (data && data.name) cachedName = data.name;
+    if (data && typeof data.icon === "string") cachedIcon = data.icon;
   } catch (_) {}
 }
 
@@ -165,12 +250,15 @@ const settings = phoenix.settings.define({
           return;
         }
         const picked = lastMatches[matchIndex];
-        saveSearchedGame({ id: picked.id, name: picked.name });
+        saveSearchedGame({ id: picked.id, name: picked.name, icon: picked.icon });
         cachedId = picked.id;
         cachedName = picked.name;
-        showNotice(
+        cachedIcon = picked.icon;
+        showPreview(
+          picked,
+          "Match " + (matchIndex + 1) + " of " + lastMatches.length,
           "Selected (" + (matchIndex + 1) + "/" + lastMatches.length + "): " +
-          picked.name + " [" + picked.id + "]. " + APPLY_REMINDER
+            picked.name + " [" + picked.id + "]. " + APPLY_REMINDER
         );
       } catch (err) {
         showNotice("Search failed: " + String(err));
@@ -190,7 +278,7 @@ const settings = phoenix.settings.define({
         return;
       }
       // A new manual ID takes over from the searched game.
-      saveSearchedGame({ id: "", name: "" });
+      saveSearchedGame({ id: "", name: "", icon: "" });
       resolveGameName(id);
     },
   },
@@ -207,9 +295,13 @@ const settings = phoenix.settings.define({
         showNotice("That doesn't look like a Game ID. It should be 17 to 20 digits.");
         return;
       }
-      saveSearchedGame({ id: "", name: "" });
+      saveSearchedGame({ id: "", name: "", icon: "" });
       await resolveGameName(raw);
-      showNotice("Using " + (cachedName || "Application ID " + raw) + ". " + APPLY_REMINDER);
+      showPreview(
+        { id: raw, name: cachedName, icon: cachedIcon },
+        "Manual ID",
+        "Using " + (cachedName || "Application ID " + raw) + ". " + APPLY_REMINDER
+      );
     },
   },
 
@@ -235,6 +327,11 @@ const settings = phoenix.settings.define({
       { label: "Embedded", value: "embedded" },
     ],
     default: "",
+    onChange(value) {
+      // Preview the new badge on the chosen game.
+      const game = activeGame();
+      if (game) showPreview(game, "", badgeLine(value || "") + ". " + APPLY_REMINDER, value || "");
+    },
   },
   fallbackName: {
     type: "text",
@@ -267,6 +364,7 @@ const settings = phoenix.settings.define({
 if (searchedGame.id) {
   cachedId = searchedGame.id;
   cachedName = searchedGame.name;
+  cachedIcon = searchedGame.icon || "";
 } else if (manualId()) {
   resolveGameName(manualId());
 }
