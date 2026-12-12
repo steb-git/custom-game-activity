@@ -1,16 +1,14 @@
 # custom-game-activity
 
-A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
+A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix.
 
-...best of all, you don't even have to own the game, or own a console for one anymore! 👀
-
-<img width="310" height="225" alt="image" src="https://github.com/user-attachments/assets/70c6d23b-d518-464e-87f5-459234222012" />
+<img width="453" height="246" alt="image" src="https://github.com/user-attachments/assets/9bc74819-1015-4535-b4a9-b571a7e2c801" />
  
 *finally, at last! this is your one-shot ticket if you need extra larp rights :P*
 
  *This is a plugin that covers GAME RPC queries, requires Discord Phoenix, Sunbird to be installed.*
  > [!WARNING]
- > *this plugin is experimental, and may carry adverse effects (although it's unlikely); thus is provided as a proof of concept, as-is. This is meant to be used as a fundamental reference about the basics of the Discord Status RPC API in the pretense of education, and any use cases that leads to abuse is highly discouraged and is not condoned by the developer of the plugin, and the creators of Sunbird. Use at your own risk.*
+ > *this plugin is experimental, and may carry adverse effects (although it's unlikely); thus is provided as a proof of concept, as-is. This is meant to be used as a fundamental reference about the basics of the Discord Status RPC API in the pretense of education and game development testing purposes, and any use cases that leads to abuse is highly discouraged and is not condoned by the developer of the plugin, and the creators of Sunbird. Use at your own risk.*
  
 ---
 
