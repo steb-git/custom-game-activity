@@ -23,7 +23,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
   Every game on Discord has an Application ID. If you have one, paste it in and you're good to go.
  
 - 🎮 **Show off a console badge**
-  Make it look like you're playing on Xbox, PS5, PS4, Desktop, Android or iOS, so your profile says something like *"Playing on Xbox"*.
+  Make it look like you're playing on Xbox, PS5, PS4, Meta Quest, Samsung, Desktop, Android or iOS, so your profile says something like *"Playing on Xbox"*.
  
 - ✏️ **Name it whatever you want**
   Don't like the official title? Swap it for any text you like.
@@ -51,7 +51,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
    - Type something into **Custom Title Override** if you want a different name to show.
  
 4. **Make it show up**
-   - Press **Save and Reload**, then close the menu.
+   - Press **Reload**, then close the menu.
    - On the home screen, tap your profile info and change your status: **Online → Idle → Online**.
    - Prefer Idle or Do Not Disturb? Switch to it after that.
    - That's it! Your game should now show on your profile. 🎉

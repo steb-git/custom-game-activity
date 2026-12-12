@@ -1,5 +1,5 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.11.1
+// @version 1.12.0
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
@@ -227,9 +227,12 @@ const settings = phoenix.settings.define({
       { label: "Xbox", value: "xbox" },
       { label: "PlayStation 5 (PS5)", value: "ps5" },
       { label: "PlayStation 4 (PS4)", value: "ps4" },
+      { label: "Meta Quest", value: "meta_quest" },
+      { label: "Samsung", value: "samsung" },
       { label: "Desktop", value: "desktop" },
       { label: "Android", value: "android" },
       { label: "iOS", value: "ios" },
+      { label: "Embedded", value: "embedded" },
     ],
     default: "",
   },
