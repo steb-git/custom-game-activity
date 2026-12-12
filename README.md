@@ -1,17 +1,16 @@
 # custom-game-activity
 
-<img width="310" height="225" alt="image" src="https://github.com/user-attachments/assets/70c6d23b-d518-464e-87f5-459234222012" />
-
- 
-*finally, at last! this is your one-shot ticket if you need extra larp rights :P*
- 
 A Discord Phoenix plugin that lets you show any game as your **"Playing"** status on Discord Phoenix, even if you're **not** running it.
-
 
 ...best of all, you don't even have to own the game, or own a console for one anymore! 👀
 
+<img width="310" height="225" alt="image" src="https://github.com/user-attachments/assets/70c6d23b-d518-464e-87f5-459234222012" />
+ 
+*finally, at last! this is your one-shot ticket if you need extra larp rights :P*
+
  *This is a plugin that covers GAME RPC queries, requires Discord Phoenix, Sunbird to be installed.*
- > *NOTE: this plugin is experimental, and may carry risks (although it's unlikely); and is provided as a proof of concept, as-is. Use at your own risk.*
+ > [!WARNING]
+ > *this plugin is experimental, and may carry risks (although it's unlikely); and is provided as a proof of concept, as-is. Use at your own risk.*
  
 ---
 
@@ -25,6 +24,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 | Android | Not yet |
 | iOS | Not yet |
 
+> [!IMPORTANT]
 > **Why not on phones?** The plugin sets your game by tweaking the status update Discord sends when your status changes. Sunbird only lets plugins do that on desktop clients; its Android and iOS versions don't have that hook it needs to change the status yet.
 >
 > *(This is about the device **you** run the plugin on. Your friends see your game on any device.)*
@@ -74,8 +74,8 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
    - Press **Reload**, then close the menu.
    - On the home screen, tap your profile info and set your status to **Idle** once.
    - Want to be Online or Do Not Disturb? Switch back to it after that.
-   - That's it! Your game should now show on your profile. 🎉
- 
+   - That's it! Your game should now show on your profile.
+> [!IMPORTANT]
 > **Why the status switch?** Discord only updates your activity when your status changes, so switching to Idle tells it to show your new game right away. Do it again any time you change the game, badge or title, or after turning the plugin off.
  
 ---
