@@ -1,8 +1,14 @@
 // @description Show any game as your Playing status, with game search, console badges and custom titles
-// @version 1.13.1
+// @version 1.13.2
 // @author the_steb
 // @platform desktop
 // @permissions hooks http
+
+/*
+ * Supported: Sunbird desktop (Windows, macOS, Linux).
+ * Not on Android or iOS: the plugin works through phoenix.gateway.onSend,
+ * which Sunbird only provides on desktop. Mobile has no outgoing gateway hook.
+ */
 
 /* =====================================================================
  * State
@@ -220,6 +226,12 @@ async function resolveGameName(id) {
  * Settings UI
  * ===================================================================== */
 const settings = phoenix.settings.define({
+  platformNotice: {
+    type: "notice",
+    title: "Works on Windows, macOS & Linux",
+    description:
+      "Not available on Android or iOS yet: Sunbird's mobile app doesn't have the hook this plugin needs to set your game status.",
+  },
   step1Notice: {
     type: "notice",
     title: "━━━ STEP 1: ACTIVATION ━━━",
