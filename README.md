@@ -23,7 +23,7 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 | macOS | Yes |
 | Linux | Yes |
 | Android | Not yet |
-| 📱 iOS | Not yet |
+| iOS | Not yet |
 
 > **Why not on phones?** The plugin sets your game by tweaking the status update Discord sends when your status changes. Sunbird only lets plugins do that on desktop clients; its Android and iOS versions don't have that hook it needs to change the status yet.
 >
