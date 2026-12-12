@@ -8,6 +8,7 @@
 use std::{
    cell::RefCell,
    collections::BTreeMap,
+   fmt::Write as _,
 };
 
 use exports::sunbird::plugin::{
@@ -155,7 +156,7 @@ const POSTER_H: u32 = 120;
 /// How many predictions show under the search box.
 const PREDICTED: usize = 5;
 /// How many games each recents row keeps.
-const RECENTS: usize = 6;
+const RECENTS: usize = 5;
 /// How long typing must pause before the predictions update.
 const TYPING_PAUSE_MS: u64 = 250;
 
@@ -324,7 +325,7 @@ impl Config {
    fn load() -> Self {
       Self {
          enabled:    read("enabled").and_then(|v| v.boolean()).unwrap_or(true),
-         searched:   read("searchedGame").map(|v| Game::from_json(&v)).unwrap_or_default(),
+         searched:   read("searchedGame").map_or_default(|v| Game::from_json(&v)),
          manual:     read("manualId").and_then(|v| v.text()).unwrap_or_default(),
          platform:   read("platform").and_then(|v| v.text()).unwrap_or_default(),
          title:      read("title").and_then(|v| v.text()).unwrap_or_default(),
@@ -417,7 +418,7 @@ struct State {
    pages:      u64,
    _send_hook: Option<SendHook>,
    /// The account bar button, kept so it stays.
-   _account:   Option<(Node, Mounted)>,
+   account:   Option<(Node, Mounted)>,
    /// The status its tooltip shows.
    account_shown: String,
 }
@@ -515,7 +516,9 @@ fn quote(text: &str) -> String {
          '\n' => out.push_str("\\n"),
          '\r' => out.push_str("\\r"),
          '\t' => out.push_str("\\t"),
-         c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+         c if u32::from(c) < 0x20 => {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+         },
          c => out.push(c),
       }
    }
@@ -530,7 +533,7 @@ fn url_encode(text: &str) -> String {
       if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
          out.push(char::from(b));
       } else {
-         out.push_str(&format!("%{b:02X}"));
+         let _ = write!(out, "%{b:02X}");
       }
    }
    out
@@ -543,15 +546,16 @@ fn save_games(key: &str, games: &[Game]) {
 
 fn load_games(key: &str) -> Vec<Game> {
    read(key)
-      .map(|list| {
+      .map_or_default(|list| {
          list
             .items()
             .iter()
             .map(Game::from_json)
             .filter(|game| valid_id(&game.id))
+            // Older builds kept more; one row's worth fits the menu.
+            .take(RECENTS)
             .collect()
       })
-      .unwrap_or_default()
 }
 
 /// Puts `game` first in `list`, once, keeping at most [`RECENTS`].
@@ -686,8 +690,7 @@ async fn detectable_games(quiet: bool) -> Result<(), String> {
          }
          let steam = item
             .get("third_party_skus")
-            .map(|skus| skus.items())
-            .unwrap_or_default()
+            .map_or_default(|skus| skus.items())
             .iter()
             .find(|sku| field(sku, "distributor") == "steam")
             .map(|sku| field(sku, "id"))
@@ -738,7 +741,7 @@ async fn look_up(id: String) {
    .flatten();
    let game = match known {
       Some(game) => game,
-      None => rpc_game(&id).await.unwrap_or(Game {
+      None => rpc_game(&id).await.unwrap_or_else(|| Game {
          id,
          ..Game::default()
       }),
@@ -814,29 +817,27 @@ async fn fetch_portraits_for(games: &[Game]) {
       "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
       url_encode(&input)
    );
-   let mut found = BTreeMap::new();
    // On a failed request nothing is recorded, so it's asked again next time
    // instead of being taken as "Steam has no art".
    let Ok(data) = get_json(url).await else {
       return;
    };
-   {
-      for item in data.get("response").and_then(|r| r.get("store_items")).map(|i| i.items()).unwrap_or_default() {
-         let appid = field(&item, "appid");
-         let Some(assets) = item.get("assets") else {
-            continue;
-         };
-         let format = field(&assets, "asset_url_format");
-         let capsule = field(&assets, "library_capsule");
-         if !format.is_empty() && !capsule.is_empty() {
-            found.insert(
-               appid,
-               format!(
-                  "https://shared.akamai.steamstatic.com/store_item_assets/{}",
-                  format.replace("${FILENAME}", &capsule)
-               ),
-            );
-         }
+   let items = data.get("response").and_then(|r| r.get("store_items")).map_or_default(|i| i.items());
+   let mut found = BTreeMap::new();
+   for item in items {
+      let Some(assets) = item.get("assets") else {
+         continue;
+      };
+      let format = field(&assets, "asset_url_format");
+      let capsule = field(&assets, "library_capsule");
+      if !format.is_empty() && !capsule.is_empty() {
+         found.insert(
+            field(&item, "appid"),
+            format!(
+               "https://shared.akamai.steamstatic.com/store_item_assets/{}",
+               format.replace("${FILENAME}", &capsule)
+            ),
+         );
       }
    }
    with(|state| {
@@ -856,7 +857,7 @@ async fn fetch_portraits_for(games: &[Game]) {
 fn rewrite(d: &str) -> Option<String> {
    with(|state| {
       let payload = Value::parse(d)?;
-      let current = payload.get("activities").map(|a| a.items()).unwrap_or_default();
+      let current = payload.get("activities").map_or_default(|a| a.items());
       let is_game = |item: &Value| item.get("type").and_then(|t| t.integer()) == Some(0);
       let active = state.config.active_id().map(str::to_owned);
 
@@ -909,7 +910,7 @@ fn rewrite(d: &str) -> Option<String> {
          state.started.1,
       );
       if !config.platform.is_empty() {
-         activity.push_str(&format!(r#","platform":{}"#, quote(&config.platform)));
+         let _ = write!(activity, r#","platform":{}"#, quote(&config.platform));
       }
       activity.push('}');
 
@@ -1175,6 +1176,7 @@ fn result_rows(names: &[String]) -> Vec<usize> {
    let mut rows = vec![];
    let (mut count, mut used) = (0, 0.0);
    for name in names {
+      #[expect(clippy::suboptimal_flops, reason = "a rough estimate; mul_add is a libm call on wasm")]
       let width = PREDICTION_ART as f32 + 4.0 + 32.0 + 5.8 * name.chars().count() as f32;
       if count > 0 && used + gap + width > room {
          rows.push(count);
@@ -1213,6 +1215,15 @@ fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
    padded.insert(&picture(String::new(), 0, 6)?, None);
    padded.insert(content, None);
    framed_split(&[(pane(&padded, LIVE_X - 20)?, RESULTS_PANE)], tall, Paint::Faint)
+}
+
+/// Puts `fresh` in `parent` in place of the child kept in `slot`.
+fn swap_child(parent: &Node, slot: &mut Option<Node>, fresh: Node) {
+   if let Some(old) = slot.take() {
+      parent.remove(&old);
+   }
+   parent.insert(&fresh, None);
+   *slot = Some(fresh);
 }
 
 /// `content` in a start-aligned column, so a row in it keeps its natural
@@ -1760,19 +1771,10 @@ fn refresh_page() {
       }));
 
       if let Ok(fresh) = status_grid(&lines) {
-         if let Some(old) = page.status_grid.take() {
-            page.status.remove(&old);
-         }
-         page.status.insert(&fresh, None);
-         page.status_grid = Some(fresh);
+         swap_child(&page.status, &mut page.status_grid, fresh);
       }
-
       if let Ok(fresh) = platform_grid(&platform, filed) {
-         if let Some(old) = page.platform_grid.take() {
-            page.platform_area.remove(&old);
-         }
-         page.platform_area.insert(&fresh, None);
-         page.platform_grid = Some(fresh);
+         swap_child(&page.platform_area, &mut page.platform_grid, fresh);
       }
 
       for old in page.recent.drain(..) {
@@ -1867,7 +1869,7 @@ fn tile(game: &Game, art: Option<&(String, bool)>, buttons: &[Node]) -> Result<N
 /// since a column on its own takes the full width; each tile sits in a row
 /// with its rule so the rule keeps its own narrow width. The last row is
 /// filled so its games keep the same width.
-fn grid_of(tiles: Vec<Node>, height: u32) -> Result<Node, String> {
+fn grid_of(tiles: &[Node], height: u32) -> Result<Node, String> {
    let grid = node(STATIC, &Component::Scroll(Scroll {
       max_height: None,
       columns:    GRID_COLUMNS,
@@ -1925,7 +1927,7 @@ fn shelf(
          .map(|(_, poster)| if poster.as_ref().is_some_and(|(_, portrait)| *portrait) { POSTER_H } else { POSTER_W })
          .max()
          .unwrap_or(POSTER_W);
-      block.insert(&grid_of(tiles, tallest + 60)?, None);
+      block.insert(&grid_of(&tiles, tallest + 60)?, None);
    } else {
       let list = column(Space::Sm)?;
       for (at, (game, poster)) in (0u32..).zip(games) {
@@ -1950,16 +1952,16 @@ fn shelf(
 /// The id of the game drawn at `at` on a recents shelf. Buttons resolve
 /// through what was drawn, not the live list, since "Games you played" can
 /// grow while the menu is open.
-fn drawn_id(state: &State, base: u32, at: u32) -> Option<String> {
+fn drawn_id(state: &State, base: u32, at: usize) -> Option<String> {
    let page = state.page.as_ref()?;
    let drawn = if base == RECENT_BASE { &page.drawn_recent } else { &page.drawn_played };
-   drawn.get(at as usize).cloned()
+   drawn.get(at).cloned()
 }
 
 /// Takes a game off a recents list.
-fn forget(base: u32, tag: u32) {
+fn forget(base: u32, at: usize) {
    with(|state| {
-      let Some(id) = drawn_id(state, base, tag - base - REMOVE_OFFSET) else {
+      let Some(id) = drawn_id(state, base, at) else {
          return;
       };
       let (list, key) = if base == RECENT_BASE {
@@ -2008,8 +2010,7 @@ fn predict() {
       let query = state
          .page
          .as_ref()
-         .map(|page| page.query.trim().to_lowercase())
-         .unwrap_or_default();
+         .map_or_default(|page| page.query.trim().to_lowercase());
       let chosen = state.config.searched.id.clone();
       let shown = match state.search.games.as_deref() {
          Some(games) if query.chars().count() >= 2 => {
@@ -2100,14 +2101,14 @@ fn predict() {
 }
 
 /// Makes `game` the shown game, remembers it, and says so.
-fn choose(game: Game, detail: &str) {
+fn choose(game: &Game, detail: &str) {
    let settings = with(|state| {
       state.config.searched = Game {
          steam: String::new(),
          ..game.clone()
       };
       state.looked_up = game.clone();
-      if remember(&mut state.recent, &game) {
+      if remember(&mut state.recent, game) {
          save_games("recentCustom", &state.recent);
       }
       (state.config.platform.clone(), state.config.title.clone())
@@ -2116,7 +2117,7 @@ fn choose(game: Game, detail: &str) {
       return;
    };
    save("searchedGame", &game.to_json());
-   show_preview(&game, detail, &platform, &title);
+   show_preview(game, detail, &platform, &title);
    refresh_page();
    predict();
 }
@@ -2150,7 +2151,7 @@ async fn search() {
    })
    .flatten();
    match next {
-      Some((game, number, total)) => choose(game, &format!("Match {number} of {total}")),
+      Some((game, number, total)) => choose(&game, &format!("Match {number} of {total}")),
       None => banner("No matches", &format!("No games found matching '{raw}'."), None),
    }
 }
@@ -2366,11 +2367,11 @@ fn account_label(state: &State) -> String {
 fn refresh_account() {
    let Some((label, old)) = with(|state| {
       let label = account_label(state);
-      if label == state.account_shown || state._account.is_none() {
+      if label == state.account_shown || state.account.is_none() {
          return None;
       }
       state.account_shown = label.clone();
-      Some((label, state._account.take()))
+      Some((label, state.account.take()))
    })
    .flatten() else {
       return;
@@ -2378,7 +2379,7 @@ fn refresh_account() {
    // Taken down and put up outside `with`: both call into the host.
    drop(old);
    let fresh = account_button(&label);
-   with(|state| state._account = fresh);
+   with(|state| state.account = fresh);
 }
 
 fn account_button(label: &str) -> Option<(Node, Mounted)> {
@@ -2397,9 +2398,9 @@ fn account_button(label: &str) -> Option<(Node, Mounted)> {
 }
 
 /// The game a recents button stands for.
-fn recent_at(base: u32, tag: u32) -> Option<Game> {
+fn recent_at(base: u32, at: usize) -> Option<Game> {
    with(|state| {
-      let id = drawn_id(state, base, tag - base)?;
+      let id = drawn_id(state, base, at)?;
       let list = if base == RECENT_BASE { &state.recent } else { &state.played };
       list.iter().find(|game| game.id == id).map(|game| state.known(game))
    })
@@ -2448,7 +2449,7 @@ impl Plugin for CustomGameActivity {
          page: None,
          pages: 0,
          _send_hook: Some(hook),
-         _account: account_button(PAGE_TITLE),
+         account: account_button(PAGE_TITLE),
          account_shown: PAGE_TITLE.to_owned(),
       }));
       if let Some(id) = manual {
@@ -2485,6 +2486,17 @@ impl Plugin for CustomGameActivity {
    }
 }
 
+/// Runs `f` on the open menu, if there is one.
+fn with_page(f: impl FnOnce(&mut Page)) {
+   with(|state| state.page.as_mut().map(f));
+}
+
+/// Which of the `len` buttons tagged from `base` on `tag` is, if any.
+fn slot(tag: u32, base: u32, len: usize) -> Option<usize> {
+   let at = tag.checked_sub(base)? as usize;
+   (at < len).then_some(at)
+}
+
 /// What a press, toggle or typing on the menu does.
 async fn handle(tag: u32, event: Event) {
    match (tag, event) {
@@ -2500,88 +2512,49 @@ async fn handle(tag: u32, event: Event) {
       },
       (SEARCH_INPUT, Event::Input(text)) => typed(text).await,
       (SEARCH_INPUT, Event::Submit(text)) => {
-         with(|state| {
-            if let Some(page) = state.page.as_mut() {
-               page.query = text;
-            }
-         });
+         with_page(|page| page.query = text);
          search().await;
       },
       (SEARCH_BUTTON, Event::Press) => search().await,
-      (MANUAL_INPUT, Event::Input(text)) => {
-         with(|state| {
-            if let Some(page) = state.page.as_mut() {
-               page.manual = text;
-            }
-         });
-      },
+      (MANUAL_INPUT, Event::Input(text)) => with_page(|page| page.manual = text),
       (MANUAL_INPUT, Event::Submit(text)) => {
-         with(|state| {
-            if let Some(page) = state.page.as_mut() {
-               page.manual = text;
-            }
-         });
+         with_page(|page| page.manual = text);
          use_manual().await;
       },
       (MANUAL_BUTTON, Event::Press) => use_manual().await,
       // The title only takes effect on Apply or Enter, not as it's typed.
-      (TITLE_INPUT, Event::Input(text)) => {
-         with(|state| {
-            if let Some(page) = state.page.as_mut() {
-               page.title_draft = text;
-            }
-         });
-      },
+      (TITLE_INPUT, Event::Input(text)) => with_page(|page| page.title_draft = text),
       (TITLE_INPUT, Event::Submit(text)) => {
-         with(|state| {
-            if let Some(page) = state.page.as_mut() {
-               page.title_draft = text;
-            }
-         });
+         with_page(|page| page.title_draft = text);
          apply_title();
       },
       (TITLE_BUTTON, Event::Press) => apply_title(),
-      (tag, Event::Press) if (PLATFORM_BASE..PLATFORM_BASE + PLATFORMS.len() as u32).contains(&tag) => {
-         set_platform((tag - PLATFORM_BASE) as usize);
-      },
-      (tag, Event::Press) if (PREDICT_BASE..PREDICT_BASE + PREDICTED as u32).contains(&tag) => {
-         let picked = with(|state| {
-            state
-               .page
-               .as_ref()
-               .and_then(|page| page.shown.get((tag - PREDICT_BASE) as usize).cloned())
-         })
-         .flatten();
-         if let Some(game) = picked {
-            choose(game, "From search");
-            fetch_portraits().await;
-            refresh_page();
-         }
-      },
       (VIEW_SWITCH, Event::Input(value)) => set_view(value != "list"),
       (ART_SWITCH, Event::Input(value)) => set_art(value != "square").await,
-      (tag, Event::Press)
-         if (RECENT_BASE + REMOVE_OFFSET..RECENT_BASE + REMOVE_OFFSET + RECENTS as u32)
-            .contains(&tag) =>
-      {
-         forget(RECENT_BASE, tag);
-      },
-      (tag, Event::Press)
-         if (PLAYED_BASE + REMOVE_OFFSET..PLAYED_BASE + REMOVE_OFFSET + RECENTS as u32)
-            .contains(&tag) =>
-      {
-         forget(PLAYED_BASE, tag);
-      },
-      (tag, Event::Press) if (RECENT_BASE..RECENT_BASE + RECENTS as u32).contains(&tag) => {
-         if let Some(game) = recent_at(RECENT_BASE, tag) {
-            choose(game, "From your recents");
-         }
-      },
-      (tag, Event::Press) if (PLAYED_BASE..PLAYED_BASE + RECENTS as u32).contains(&tag) => {
-         if let Some(game) = recent_at(PLAYED_BASE, tag) {
-            choose(game, "A game you played");
-         }
-      },
+      (tag, Event::Press) => pressed(tag).await,
       _ => {},
+   }
+}
+
+/// A press on one of the menu's numbered buttons: a platform, a prediction,
+/// or a recent game's Load or Remove.
+async fn pressed(tag: u32) {
+   if let Some(at) = slot(tag, PLATFORM_BASE, PLATFORMS.len()) {
+      set_platform(at);
+   } else if let Some(at) = slot(tag, PREDICT_BASE, PREDICTED) {
+      let picked = with(|state| state.page.as_ref()?.shown.get(at).cloned()).flatten();
+      if let Some(game) = picked {
+         choose(&game, "From search");
+         fetch_portraits().await;
+         refresh_page();
+      }
+   } else {
+      for (base, detail) in [(RECENT_BASE, "From your recents"), (PLAYED_BASE, "A game you played")] {
+         if let Some(at) = slot(tag, base + REMOVE_OFFSET, RECENTS) {
+            forget(base, at);
+         } else if let Some(game) = slot(tag, base, RECENTS).and_then(|at| recent_at(base, at)) {
+            choose(&game, detail);
+         }
+      }
    }
 }
