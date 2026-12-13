@@ -3539,7 +3539,7 @@ struct CustomGameActivity;
    grants: [gateway_send, http, discord_write],
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and custom titles",
-   version: "2.0.0",
+   version: "2.0.1",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
