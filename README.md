@@ -20,6 +20,11 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 
 Version 2.0 is a full rewrite in Rust, and it feels like a different plugin. Instead of a long list of settings, everything now lives in one menu that opens with a single click from your account bar. You can see your activity card exactly as your friends will before it goes out, find games as you type, bring back recent picks in one click, and pick a console badge from a row of logos.
 
+<!-- 📸 SCREENSHOT 1 · The whole 2.0 menu (hero shot).
+     Show: the menu open with a game picked (e.g. GTA VI), a console badge selected (XBOX or PS5),
+     the Live Activity card + Status Details at the top, and a few games in Recents.
+     Tip: a wide window, so the platform row fits on one line. -->
+
 > [!CAUTION]
 > The Rust edition is **experimental**. It's built against Sunbird's SDK at stable [**v0.8.2**](https://github.com/sunbird-tools/sunbird/releases/tag/v0.8.2). Other Sunbird builds may refuse it or behave differently.
 
@@ -48,6 +53,10 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 >
 > Version 2.0 needs Sunbird **v0.8.2** or newer, the first stable release that lets plugins adjust that status update. Older builds, including v0.8.1, refuse to install it with a message about `gateway-send`; if you see that, update Sunbird first. Still on an older Sunbird? Use the JavaScript version ([`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL)).
 
+<!-- 📸 SCREENSHOT 2 (optional) · Where to see your Sunbird version.
+     Show: Sunbird Settings > Updater (or wherever the version shows), with v0.8.2 visible,
+     so people can check before installing. -->
+
 ---
 
 ## *b-but what does it even do?*
@@ -56,17 +65,39 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
   A little joystick button sits in your account bar, right next to mute and deafen. One click opens the whole plugin in a single, tidy menu. Hover over it first and it quietly tells you what's going on: whether it's on, which game is showing, and how you picked it.
 
+  <!-- 📸 SCREENSHOT 3 · The joystick button in the account bar, with its tooltip.
+       Show: the bottom-left account bar (mute / deafen / settings + the joystick), mouse hovering
+       the joystick so the tooltip reads e.g. "Custom Game Activity: On · GTA VI · Game search · PS5".
+       Crop tight: just the account bar and the tooltip. -->
+
 - 👀 **See it before everyone else does**
 
   The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance, including **Activity Art**: whether your activity is showing the game's **Box art** or Discord's **Game icon** (and why, if the box art couldn't be used). And every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's picture.
+
+  <!-- 📸 SCREENSHOT 4 · The Live Activity card + Status Details.
+       Show: the top frame of the menu only, with a console badge picked so Activity Art reads "Box art"
+       and the card shows the box art. Crop to the frame and its two titles. -->
+
+  <!-- 📸 SCREENSHOT 5 · The "Game status set" notification.
+       Show: the banner that pops up after picking a game (thumbnail + "Game status set · <name>").
+       Crop to the banner. -->
 
 - 🔍 **Find any game in seconds**
 
   Start typing a name like "Halo" or "Minecraft" and suggestions appear as you type, each with its icon, straight from Discord's own list of games. Click one and you're set. Prefer the button? Press **Search**, and press it again to jump to the next match.
 
+  <!-- 📸 SCREENSHOT 6 · Search-as-you-type.
+       Show: a few letters typed in the search box (e.g. "halo") and the Search Results box underneath
+       with several suggestions and their icons. -->
+
 - 🕘 **Your recent games, one click away**
 
   Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or Steam's tall **Poster** art.
+
+  <!-- 📸 SCREENSHOT 7 · Recents.
+       Show: "Your custom games" and "Games you played" as a Grid with Poster art.
+       Optional second shot (side by side): the same recents as a List with Square art,
+       to show off the Layout / Art switches. -->
 
 - 🆔 **Already know the game's ID? Skip the search**
 
@@ -74,11 +105,24 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 🕹️ **Show off a console badge**
 
-  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store).
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). Prefer the icon? Flip **Activity art** under the badges from **Box art** to **Game icon**.
+
+  <!-- 📸 SCREENSHOT 8 · The platform badge row.
+       Show: the ten platform squares with their logos, one selected (outlined in its colour,
+       name highlighted), and the "Activity art: Game icon | Box art" switch under them. -->
+
+  <!-- 📸 SCREENSHOT 9 · What friends see: box art vs. icon (the best "before / after").
+       Show: your profile/activity as seen from a SECOND account, with a console badge:
+       "Playing on PlayStation" + GTA VI box art. Next to it, the same game with no badge
+       (plain app icon), or with Desktop. Two crops side by side works well. -->
 
 - ✏️ **Name it whatever you want**
 
   Don't like the official title? Swap it for any text you like.
+
+  <!-- 📸 SCREENSHOT 10 (optional) · A custom title.
+       Show: the card with a custom title typed in (the "Custom title for <game>" line under the name),
+       or how it looks on your profile from a second account. -->
 
 - 🎯 **Let real games take over (if you want)**
 
@@ -96,14 +140,20 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ## How to use it
 
-<!-- Add a screenshot of the 2.0 menu here. -->
-
 ### 1. **Have it installed**
    - Download `custom-game-activity.wasm` from the [Releases](https://github.com/steb-git/custom-game-activity/releases) page.
    - Open **Sunbird Settings**, go to **Plugins**, click <kbd>+File</kbd> and pick the file you downloaded.
    - Make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
 > Sunbird will ask you to allow three permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+
+<!-- 📸 SCREENSHOT 11 · Installing.
+     Show: Sunbird Settings > Plugins with the +File button (an arrow or circle on it helps),
+     and/or the permission prompt listing Gateway send, HTTP and Discord write. -->
+
+<!-- 📸 SCREENSHOT 12 · The plugin's settings panel.
+     Show: the plugin expanded in Sunbird's Plugins list, with the "Show my custom game" switch
+     and the "Open menu" button. -->
 
 ### 2. **Pick your game**
    - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
@@ -116,12 +166,16 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ### 3. **Make it yours (optional)**
    - Click a console under **Platform badge** to show a badge.
+   - Under the badges, **Activity art** picks what your activity shows with a console badge: the game's **Box art** (default) or its **Game icon**.
    - Type something under **Custom title** if you want a different name to show, then press **Apply**. Leave it empty to go back to the official name.
 
 ### 4. **Make it show up**
    - On the home screen, tap your profile info and set your status to **Idle** once.
    - Want to be Online or Do Not Disturb? Switch back to it after that.
    - That's it! Your game should now show on your profile, just like the preview at the top of the menu.
+
+<!-- 📸 SCREENSHOT 13 · Setting Idle.
+     Show: the status menu opened from your profile with "Idle" highlighted (an arrow on it helps). -->
 > [!IMPORTANT]
 > **Why the status switch?**
 >

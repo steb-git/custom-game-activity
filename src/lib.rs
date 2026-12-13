@@ -254,6 +254,8 @@ const ACCOUNT_BUTTON: u32 = 11;
 const VIEW_SWITCH: u32 = 12;
 /// Square art (Discord's icons) or posters (Steam's portrait art).
 const ART_SWITCH: u32 = 13;
+/// What the activity itself shows: the game's icon or its store box art.
+const ACTIVITY_ART_SWITCH: u32 = 14;
 /// One per entry of [`PLATFORMS`].
 const PLATFORM_BASE: u32 = 20;
 /// One per prediction under the search box.
@@ -342,6 +344,8 @@ struct Config {
    platform:   String,
    title:      String,
    real_first: bool,
+   /// The activity shows the store box art (`true`) or the game's icon.
+   box_art:    bool,
 }
 
 impl Config {
@@ -353,7 +357,14 @@ impl Config {
          platform:   read("platform").and_then(|v| v.text()).unwrap_or_default(),
          title:      read("title").and_then(|v| v.text()).unwrap_or_default(),
          real_first: read("realGamesFirst").and_then(|v| v.boolean()).unwrap_or(false),
+         box_art:    read("activityArt").and_then(|v| v.text()).as_deref() != Some("icon"),
       }
+   }
+
+   /// Whether the activity should carry box art: it's chosen, and the badge
+   /// is one that shows it.
+   fn wants_box_art(&self) -> bool {
+      self.box_art && shows_box_art(&self.platform)
    }
 
    /// The game to show: a searched pick first, else a valid manual ID.
@@ -488,7 +499,7 @@ impl State {
    /// The store box art the activity carries for the active game, if the
    /// badge is one that shows it and the art has been found.
    fn box_art(&self) -> Option<&BoxArt> {
-      if !shows_box_art(&self.config.platform) {
+      if !self.config.wants_box_art() {
          return None;
       }
       self.box_art.get(self.config.active_id()?)?.as_ref()
@@ -941,7 +952,7 @@ async fn external_asset(app: &str, url: &str) -> Option<String> {
 async fn fetch_box_art() {
    let wanted = with(|state| {
       let config = &state.config;
-      if !config.enabled || !shows_box_art(&config.platform) {
+      if !config.enabled || !config.wants_box_art() {
          return None;
       }
       let game = state.known(&state.active_game()?);
@@ -1416,10 +1427,10 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
    // and device badges, once found and taken by Discord.
    let found = config
       .active_id()
-      .filter(|_| shows_box_art(&config.platform))
+      .filter(|_| config.wants_box_art())
       .map(|id| state.box_art.get(id));
    let art = match found {
-      // No game, or a badge that shows the app icon.
+      // No game, the icon was chosen, or a badge that shows the app icon.
       None => "Game icon",
       Some(Some(Some(BoxArt { asset: Some(_), .. }))) => "Box art",
       // Found, but Discord didn't take it.
@@ -1715,7 +1726,7 @@ impl CardView {
 }
 
 fn open(generation: u64) -> Result<(), String> {
-   let (view, enabled, manual, platform, title, real_first, grid, posters, filed) = with(|state| {
+   let (view, enabled, manual, platform, title, real_first, grid, posters, filed, box_art) = with(|state| {
       (
          CardView::of(state),
          state.config.enabled,
@@ -1726,6 +1737,7 @@ fn open(generation: u64) -> Result<(), String> {
          state.grid,
          state.posters,
          state.filed,
+         state.config.box_art,
       )
    })
    .ok_or("not started")?;
@@ -1815,6 +1827,7 @@ fn open(generation: u64) -> Result<(), String> {
    let grid = platform_grid(&platform, filed)?;
    platform_area.insert(&grid, None);
    display.insert(&platform_area, None);
+   display.insert(&activity_art_row(box_art)?, None);
    root.insert(&display, None);
 
    let title_block = section("CUSTOM TITLE")?;
@@ -2017,6 +2030,26 @@ fn options_row(grid: bool, posters: bool) -> Result<Node, String> {
    Ok(line)
 }
 
+/// "Activity art: Game icon | Box art", under the platform badges: what the
+/// activity itself shows (the recents' Art switch only changes the menu).
+fn activity_art_row(box_art: bool) -> Result<Node, String> {
+   let line = row(Space::Sm)?;
+   line.insert(&text("Activity art", TextStyle::Muted)?, None);
+   line.insert(
+      &two_way(
+         ACTIVITY_ART_SWITCH,
+         [("icon", "Game icon"), ("boxart", "Box art")],
+         if box_art { "boxart" } else { "icon" },
+      )?,
+      None,
+   );
+   line.insert(
+      &text("Box art shows with any badge except None and Desktop.", TextStyle::Muted)?,
+      None,
+   );
+   Ok(line)
+}
+
 /// One game in a grid: its art, its full name, then its buttons.
 fn tile(game: &Game, art: Option<&(String, bool)>, buttons: &[Node]) -> Result<Node, String> {
    let item = stack(Space::Xs, Align::Center, false, false)?;
@@ -2143,6 +2176,14 @@ fn forget(base: u32, at: usize) {
       list.retain(|game| game.id != id);
       save_games(key, list);
    });
+   refresh_page();
+}
+
+/// The Activity art switch. Box art is fetched by `handle` after this, if
+/// it's needed; the change shows after the next Idle like any other.
+fn set_activity_art(box_art: bool) {
+   with(|state| state.config.box_art = box_art);
+   save("activityArt", if box_art { "\"boxart\"" } else { "\"icon\"" });
    refresh_page();
 }
 
@@ -2706,6 +2747,7 @@ async fn handle(tag: u32, event: Event) {
       (TITLE_BUTTON, Event::Press) => apply_title(),
       (VIEW_SWITCH, Event::Input(value)) => set_view(value != "list"),
       (ART_SWITCH, Event::Input(value)) => set_art(value != "square").await,
+      (ACTIVITY_ART_SWITCH, Event::Input(value)) => set_activity_art(value != "icon"),
       (tag, Event::Press) => pressed(tag).await,
       _ => {},
    }
