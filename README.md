@@ -21,9 +21,9 @@ A Discord Phoenix plugin that lets you show any game as your **"Playing"** statu
 Version 2.0 is a full rewrite in Rust, and it feels like a different plugin. Instead of a long list of settings, everything now lives in one menu that opens with a single click from your account bar. You can see your activity card exactly as your friends will before it goes out, find games as you type, bring back recent picks in one click, and pick a console badge from a row of logos.
 
 > [!CAUTION]
-> The Rust edition is **experimental**. It has only been tested on Sunbird prerelease **`2026.12.11.2000-37c491755`** and is built against Sunbird's SDK at [`27b7f51`](https://github.com/sunbird-tools/sunbird/commit/27b7f5173fbaec8bda1d695fac4fabe37891c72a). Other Sunbird builds may refuse it or behave differently.
+> The Rust edition is **experimental**. It's built against Sunbird's SDK at stable [**v0.8.2**](https://github.com/sunbird-tools/sunbird/releases/tag/v0.8.2). Other Sunbird builds may refuse it or behave differently.
 
-If you'd rather stay on the original JavaScript version, it's still here as [`custom-game-activity.js`](custom-game-activity.js) and in the [`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL) release (1.13.4). It won't get new features.
+If you'd rather stay on the original JavaScript version, it's still here as [`custom-game-activity.js`](custom-game-activity.js), on the [`js-legacy`](https://github.com/steb-git/custom-game-activity/tree/js-legacy) branch (the repo as it was before 2.0), and in the [`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL) release (1.13.4). It won't get new features.
 
 ---
 
@@ -46,7 +46,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 >
 > **Which Sunbird do I need?**
 >
-> Version 2.0 needs a Sunbird build that lets plugins adjust that status update. Right now that's Sunbird's **prerelease** channel; it was tested on **`2026.12.11.2000-37c491755`**. Older builds, including stable v0.8.1, refuse to install it with a message about `gateway-send`; if you see that, update Sunbird first. Still on an older Sunbird? Use the JavaScript version ([`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL)).
+> Version 2.0 needs Sunbird **v0.8.2** or newer, the first stable release that lets plugins adjust that status update. Older builds, including v0.8.1, refuse to install it with a message about `gateway-send`; if you see that, update Sunbird first. Still on an older Sunbird? Use the JavaScript version ([`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL)).
 
 ---
 
@@ -58,7 +58,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 👀 **See it before everyone else does**
 
-  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance. And every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's picture.
+  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance, including **Activity Art**: whether your activity is showing the game's **Box art** or Discord's **Game icon** (and why, if the box art couldn't be used). And every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's picture.
 
 - 🔍 **Find any game in seconds**
 
@@ -74,7 +74,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 🕹️ **Show off a console badge**
 
-  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour.
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store).
 
 - ✏️ **Name it whatever you want**
 
@@ -103,7 +103,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
    - Open **Sunbird Settings**, go to **Plugins**, click <kbd>+File</kbd> and pick the file you downloaded.
    - Make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
-> Sunbird will ask you to allow two permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+> Sunbird will ask you to allow three permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
 
 ### 2. **Pick your game**
    - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
@@ -131,12 +131,13 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ## What it asks for
 
-When you install it, Sunbird lists two permissions. Here's what each one is for:
+When you install it, Sunbird lists three permissions. Here's what each one is for:
 
 | Permission | Why the plugin needs it |
 |---|---|
 | **Gateway send** | Adds your chosen game to the status update Discord sends. This is the heart of the plugin. |
-| **HTTP** | Loads Discord's public list of games for the search, and Steam's poster art for the **Poster** view. |
+| **HTTP** | Loads Discord's public list of games for the search, Steam's poster art for the **Poster** view, and the Xbox Store's box art for console badges. |
+| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it. That's the only thing it sends; nothing is posted or changed on your account. |
 
 ---
 
@@ -148,6 +149,7 @@ The plugin doesn't ship any game art of its own. Everything you see is loaded fr
 |---|---|
 | **Square** game icons (search suggestions, recents, the preview card and notifications) | Discord's own app icons, from Discord's CDN (`cdn.discordapp.com`) |
 | **Poster** art (the tall covers in recents) | Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`), only for games Discord links to Steam. Anything without a Steam poster falls back to Discord's square icon. |
+| **Box art** (your activity and the preview card, with any badge except Desktop) | The Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`), only for games Discord links to the Xbox Store. Discord then serves it to your friends through its own image proxy. Anything else keeps Discord's square icon. |
 | Platform logos (XBOX, PlayStation, Meta, Android, Apple) | [Simple Icons](https://simpleicons.org), released under CC0 and built into the plugin |
 | Other menu icons (joystick, controller, clock and so on) | Drawn for this plugin |
 
@@ -163,7 +165,7 @@ The Rust source lives right here in the repo (`src/lib.rs`). To build it you'll 
 - [rustup](https://rustup.rs). The exact nightly toolchain is pinned in `rust-toolchain.toml` and installs itself on the first build.
 - Sunbird's `plugin-pack`, from the same SDK revision:
   ```powershell
-  cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev 27b7f5173fbaec8bda1d695fac4fabe37891c72a plugin-pack
+  cargo install --locked --git https://github.com/sunbird-tools/sunbird --tag v0.8.2 plugin-pack
   ```
 - Binaryen's `wasm-opt`, either on your PATH or passed to the script.
 
@@ -177,7 +179,7 @@ The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+F
 
 ---
 ## Privacy notice
-No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, and poster art from Steam's public store data; neither request includes anything about you. It only changes what others see on your profile and never installs, launches or runs the game.
+No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, poster art from Steam's public store data, and box art from the Xbox Store's public catalog; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. It only changes what others see on your profile and never installs, launches or runs the game.
 
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.

@@ -16,6 +16,11 @@ use exports::sunbird::plugin::{
    ui_handler::Event,
 };
 use sunbird::plugin::{
+   discord_write::{
+      Write as ApiWrite,
+      WriteMethod,
+      send as api_send,
+   },
    gateway_send::{
       SendHook,
       intercept,
@@ -183,6 +188,8 @@ const POWER: &str = "M11 2h2v10h-2zM6.34 5.34l1.42 1.42a6.5 6.5 0 1 0 8.48 0l1.4
 /// A circled "i".
 const INFO: &str = "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 1.8a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4zM11 10.5h2V17h-2zm0-3.5h2v2h-2z";
 const CLOCK: &str = "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm-1 3h2v5.6l3.7 2.2-1 1.7L11 13.7z";
+/// A framed picture: a mountain and a sun.
+const PICTURE: &str = "M3 4h18a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v12h16V6zm1 11l4.5-6 3.5 4.5 2.5-3 3.5 4.5zm11-9.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z";
 
 // Platform logos from Simple Icons (CC0, simpleicons.org), drawn with the
 // nonzero fill rule they're made for.
@@ -277,6 +284,8 @@ struct Game {
    icon:  String,
    /// The game's Steam app ID, from Discord's detectable list, if it has one.
    steam: String,
+   /// The game's Xbox Store product ID, from the same list, if it has one.
+   xbox:  String,
 }
 
 impl Game {
@@ -303,6 +312,20 @@ impl Game {
          ..Self::default()
       }
    }
+}
+
+/// A game's store box art: its address, and the `mp:` asset key Discord gave
+/// it (`None` until Discord has taken it, or if it refused).
+#[derive(Clone)]
+struct BoxArt {
+   url:   String,
+   asset: Option<String>,
+}
+
+/// Whether the badge is one whose real activities carry the game's box art
+/// (console and device badges do; a PC activity shows the app's icon).
+fn shows_box_art(platform: &str) -> bool {
+   !platform.is_empty() && platform != "desktop"
 }
 
 /// Letters, digits and `_` only, so it's safe in a URL path.
@@ -407,6 +430,8 @@ struct State {
    played:     Vec<Game>,
    /// Portrait art from Steam by Steam app ID (`None`: Steam has none).
    portraits:  BTreeMap<String, Option<String>>,
+   /// Store box art by Discord application ID (`None`: there's none).
+   box_art:    BTreeMap<String, Option<BoxArt>>,
    /// The recents as a grid (`true`) or as a list.
    grid:       bool,
    /// Steam's portrait posters (`true`) or Discord's square icons.
@@ -455,8 +480,18 @@ impl State {
             out.icon = found.icon.clone();
          }
          out.steam = found.steam.clone();
+         out.xbox = found.xbox.clone();
       }
       out
+   }
+
+   /// The store box art the activity carries for the active game, if the
+   /// badge is one that shows it and the art has been found.
+   fn box_art(&self) -> Option<&BoxArt> {
+      if !shows_box_art(&self.config.platform) {
+         return None;
+      }
+      self.box_art.get(self.config.active_id()?)?.as_ref()
    }
 
    /// The art for `game` and whether it's a portrait: Steam's poster when
@@ -688,12 +723,15 @@ async fn detectable_games(quiet: bool) -> Result<(), String> {
          if icon.is_empty() {
             icon = field(item, "icon");
          }
-         let steam = item
-            .get("third_party_skus")
-            .map_or_default(|skus| skus.items())
-            .iter()
-            .find(|sku| field(sku, "distributor") == "steam")
-            .map(|sku| field(sku, "id"))
+         let skus = item.get("third_party_skus").map_or_default(|skus| skus.items());
+         let sku = |distributor: &str| {
+            skus.iter()
+               .find(|sku| field(sku, "distributor") == distributor)
+               .map(|sku| field(sku, "id"))
+               .filter(|id| safe(id))
+               .unwrap_or_default()
+         };
+         let steam = Some(sku("steam"))
             .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
             .unwrap_or_default();
          let game = Game {
@@ -701,6 +739,7 @@ async fn detectable_games(quiet: bool) -> Result<(), String> {
             name: field(item, "name"),
             icon,
             steam,
+            xbox: sku("xbox"),
          };
          (!game.id.is_empty() && !game.name.is_empty()).then_some(game)
       })
@@ -848,6 +887,108 @@ async fn fetch_portraits_for(games: &[Game]) {
    });
 }
 
+/// The square box art the Xbox Store shows for product `sku` (the same art
+/// PlayStation's store uses for most games). `Ok(None)`: the store has none.
+async fn store_box_art(sku: &str) -> Result<Option<String>, String> {
+   let data = get_json(format!(
+      "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={sku}&market=US&languages=en-us"
+   ))
+   .await?;
+   let products = data.get("Products").map_or_default(|p| p.items());
+   let images = products
+      .first()
+      .and_then(|product| product.get("LocalizedProperties"))
+      .and_then(|props| props.items().into_iter().next())
+      .and_then(|props| props.get("Images"))
+      .map_or_default(|images| images.items());
+   Ok(images
+      .iter()
+      .find(|image| field(image, "ImagePurpose") == "BoxArt")
+      .map(|image| field(image, "Uri"))
+      .filter(|uri| uri.starts_with("//store-images.s-microsoft.com/"))
+      // 512px is plenty for Discord's 120px activity art.
+      .map(|uri| format!("https:{uri}?w=512&h=512")))
+}
+
+/// Has Discord take `url` as an external asset of application `app`, so an
+/// activity can show it: activities only take `mp:` keys, not plain URLs.
+async fn external_asset(app: &str, url: &str) -> Option<String> {
+   let response = api_send(ApiWrite {
+      method: WriteMethod::Post,
+      path:   format!("/applications/{app}/external-assets"),
+      body:   Some(format!(r#"{{"urls":[{}]}}"#, quote(url))),
+   })
+   .await;
+   let response = match response {
+      Ok(response) if response.status < 400 => response,
+      Ok(response) => {
+         write(Level::Warn, &format!("custom-game-activity: external-assets: HTTP {}", response.status));
+         return None;
+      },
+      Err(err) => {
+         write(Level::Warn, &format!("custom-game-activity: external-assets: {err:?}"));
+         return None;
+      },
+   };
+   let data = Value::parse(&response.body)?;
+   let path = field(data.items().first()?, "external_asset_path");
+   (!path.is_empty()).then(|| format!("mp:{path}"))
+}
+
+/// Finds the active game's box art and has Discord take it, when the badge is
+/// one that shows box art. Each game is looked up once; a request that fails
+/// is tried again on the next change.
+async fn fetch_box_art() {
+   let wanted = with(|state| {
+      let config = &state.config;
+      if !config.enabled || !shows_box_art(&config.platform) {
+         return None;
+      }
+      let game = state.known(&state.active_game()?);
+      match state.box_art.get(&game.id) {
+         Some(None | Some(BoxArt { asset: Some(_), .. })) => None,
+         _ => safe(&game.id).then_some(game),
+      }
+   })
+   .flatten();
+   let Some(mut game) = wanted else {
+      return;
+   };
+   if game.xbox.is_empty() {
+      // The game list is what links a game to the Xbox Store.
+      if detectable_games(true).await.is_err() {
+         return;
+      }
+      game = with(|state| state.known(&game)).unwrap_or(game);
+      if game.xbox.is_empty() {
+         with(|state| state.box_art.insert(game.id.clone(), None));
+         refresh_page();
+         return;
+      }
+   }
+   let known = with(|state| state.box_art.get(&game.id).cloned().flatten()).flatten();
+   let url = match known {
+      Some(art) => art.url,
+      None => {
+         match store_box_art(&game.xbox).await {
+            Ok(Some(url)) => url,
+            Ok(None) => {
+               with(|state| state.box_art.insert(game.id.clone(), None));
+               refresh_page();
+               return;
+            },
+            Err(err) => {
+               write(Level::Warn, &format!("custom-game-activity: box art: {err}"));
+               return;
+            },
+         }
+      },
+   };
+   let asset = external_asset(&game.id, &url).await;
+   with(|state| state.box_art.insert(game.id.clone(), Some(BoxArt { url, asset })));
+   refresh_page();
+}
+
 // ---------------------------------------------------------------------------
 // Presence rewrite
 // ---------------------------------------------------------------------------
@@ -911,6 +1052,15 @@ fn rewrite(d: &str) -> Option<String> {
       );
       if !config.platform.is_empty() {
          let _ = write!(activity, r#","platform":{}"#, quote(&config.platform));
+      }
+      // Console and device activities show the game's box art, not its icon.
+      if let Some(BoxArt { asset: Some(asset), .. }) = state.box_art() {
+         let _ = write!(
+            activity,
+            r#","assets":{{"large_image":{},"large_text":{}}}"#,
+            quote(asset),
+            quote(&name)
+         );
       }
       activity.push('}');
 
@@ -1262,6 +1412,23 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
       Some(_) => "Application ID",
    };
    let title = config.title.trim();
+   // Which picture the activity carries: the box art only goes with console
+   // and device badges, once found and taken by Discord.
+   let found = config
+      .active_id()
+      .filter(|_| shows_box_art(&config.platform))
+      .map(|id| state.box_art.get(id));
+   let art = match found {
+      // No game, or a badge that shows the app icon.
+      None => "Game icon",
+      Some(Some(Some(BoxArt { asset: Some(_), .. }))) => "Box art",
+      // Found, but Discord didn't take it.
+      Some(Some(Some(_))) => "Icon (art refused)",
+      Some(Some(None)) => "Icon (no box art)",
+      // Not looked up yet: it's looked up while the plugin is on.
+      Some(None) if config.enabled => "Looking for art…",
+      Some(None) => "Game icon",
+   };
    vec![
       (
          icon(POWER),
@@ -1282,6 +1449,7 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
          if title.is_empty() { "Official name".to_owned() } else { format!("“{title}”") },
          None,
       ),
+      (icon(PICTURE), "Activity Art", art.to_owned(), None),
       (
          icon(GAMEPAD),
          "Status Priority",
@@ -1467,6 +1635,8 @@ struct CardView {
    platform: String,
    title:    String,
    since:    Option<u64>,
+   /// The store box art the activity shows with this badge, if found.
+   box_art:  Option<String>,
 }
 
 impl CardView {
@@ -1482,6 +1652,7 @@ impl CardView {
          platform: state.config.platform.clone(),
          title: state.config.title.clone(),
          since,
+         box_art: state.box_art().map(|art| art.url.clone()),
       }
    }
 
@@ -1518,7 +1689,7 @@ impl CardView {
       }
 
       let body = row(Space::Md)?;
-      if let Some(url) = game.icon_url() {
+      if let Some(url) = self.box_art.clone().or_else(|| game.icon_url()) {
          body.insert(&picture(url, CARD_ART, CARD_ART)?, None);
       }
       let info = column(Space::Xs)?;
@@ -2312,6 +2483,7 @@ async fn show_page() {
    }
    fetch_portraits().await;
    refresh_page();
+   fetch_box_art().await;
    loop {
       sleep(1000).await;
       let alive = with(|state| {
@@ -2414,7 +2586,7 @@ fn recent_at(base: u32, at: usize) -> Option<Game> {
 struct CustomGameActivity;
 
 #[sunbird_sdk::plugin(
-   grants: [gateway_send, http],
+   grants: [gateway_send, http, discord_write],
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and custom titles",
    version: "2.0.0",
@@ -2443,6 +2615,7 @@ impl Plugin for CustomGameActivity {
          recent,
          played: load_games("recentPlayed"),
          portraits: BTreeMap::new(),
+         box_art: BTreeMap::new(),
          grid: read("recentsView").and_then(|v| v.text()).as_deref() != Some("list"),
          posters: read("artStyle").and_then(|v| v.text()).as_deref() != Some("square"),
          filed: false,
@@ -2459,12 +2632,14 @@ impl Plugin for CustomGameActivity {
          backfill_icon(id).await;
       }
       refresh_account();
+      fetch_box_art().await;
       Ok(())
    }
 
    async fn setting_changed(key: String, value: Setting) {
       if let (ENABLED_KEY, Setting::Switch(on)) = (key.as_str(), value) {
          set_enabled(on);
+         fetch_box_art().await;
       }
    }
 
@@ -2534,6 +2709,9 @@ async fn handle(tag: u32, event: Event) {
       (tag, Event::Press) => pressed(tag).await,
       _ => {},
    }
+   // A new game, badge or on/off may need box art. Already-known art costs
+   // nothing, so this runs after every event.
+   fetch_box_art().await;
 }
 
 /// A press on one of the menu's numbered buttons: a platform, a prediction,

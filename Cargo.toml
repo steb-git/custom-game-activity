@@ -8,8 +8,8 @@ publish = false
 crate-type = [ "cdylib" ]
 
 [dependencies]
-# Needs a Sunbird with the `gateway-send` interface (newer than v0.8.1).
-sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "27b7f5173fbaec8bda1d695fac4fabe37891c72a" }
+# Needs a Sunbird with the `gateway-send` interface: stable v0.8.2 or newer.
+sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", tag = "v0.8.2" }
 
 [profile.release]
 codegen-units = 1
