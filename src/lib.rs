@@ -1274,7 +1274,9 @@ async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
                // Plenty for Discord's 120px activity art, and the 80x120
                // posters.
                box_art: image("BoxArt", "w=512&h=512"),
-               poster:  image("Poster", "w=300&h=450"),
+               // Twice the recents' 80x120 tile, for sharp HiDPI screens;
+               // quality 80 keeps it about a quarter of the 300x450 size.
+               poster:  image("Poster", "w=160&h=240&q=80"),
             },
          );
       }
