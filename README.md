@@ -76,7 +76,8 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
   <!-- 📸 SCREENSHOT 4 · The Live Activity card + Status Details.
        Show: the top frame of the menu only, with a console badge picked so Activity Art reads "Box art"
-       and the card shows the box art. Crop to the frame and its two titles. -->
+       and the card shows the box art. Crop to the frame and its two titles, plus the
+       "Show my custom game" switch and the "Activity art: Game icon | Box art" switch below it. -->
 
   <!-- 📸 SCREENSHOT 5 · The "Game status set" notification.
        Show: the banner that pops up after picking a game (thumbnail + "Game status set · <name>").
@@ -84,7 +85,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 🔍 **Find any game in seconds**
 
-  Start typing a name like "Halo" or "Minecraft" and suggestions appear as you type, each with its icon, straight from Discord's own list of games. Click one and you're set. Prefer the button? Press **Search**, and press it again to jump to the next match.
+  Start typing a name like "Halo" or "Minecraft" and suggestions appear as you type, each with its icon, straight from Discord's own list of games. Click one and you're set. No need to spell it perfectly: typos ("minecarft"), initials ("gta", "rdr2"), numbers for Roman numerals ("gta 6"), words in any order and missing letters ("mncrft") all find it. Prefer the button? Press **Search**, and press it again to jump to the next match.
 
   <!-- 📸 SCREENSHOT 6 · Search-as-you-type.
        Show: a few letters typed in the search box (e.g. "halo") and the Search Results box underneath
@@ -92,7 +93,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 🕘 **Your recent games, one click away**
 
-  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or Steam's tall **Poster** art.
+  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it). Each game gets the art of its standard edition, not an Ultimate edition or a DLC pack.
 
   <!-- 📸 SCREENSHOT 7 · Recents.
        Show: "Your custom games" and "Games you played" as a Grid with Poster art.
@@ -105,11 +106,11 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 🕹️ **Show off a console badge**
 
-  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). Prefer the icon? Flip **Activity art** under the badges from **Box art** to **Game icon**.
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). Prefer the icon? Flip **Activity art**, just below the preview and **Show my custom game**, from **Box art** to **Game icon**.
 
   <!-- 📸 SCREENSHOT 8 · The platform badge row.
        Show: the ten platform squares with their logos, one selected (outlined in its colour,
-       name highlighted), and the "Activity art: Game icon | Box art" switch under them. -->
+       name highlighted). -->
 
   <!-- 📸 SCREENSHOT 9 · What friends see: box art vs. icon (the best "before / after").
        Show: your profile/activity as seen from a SECOND account, with a console badge:
@@ -166,7 +167,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ### 3. **Make it yours (optional)**
    - Click a console under **Platform badge** to show a badge.
-   - Under the badges, **Activity art** picks what your activity shows with a console badge: the game's **Box art** (default) or its **Game icon**.
+   - Below the preview, under **Show my custom game**, **Activity art** picks what your activity shows with a console badge: the game's **Box art** (default) or its **Game icon**.
    - Type something under **Custom title** if you want a different name to show, then press **Apply**. Leave it empty to go back to the official name.
 
 ### 4. **Make it show up**
@@ -190,7 +191,7 @@ When you install it, Sunbird lists three permissions. Here's what each one is fo
 | Permission | Why the plugin needs it |
 |---|---|
 | **Gateway send** | Adds your chosen game to the status update Discord sends. This is the heart of the plugin. |
-| **HTTP** | Loads Discord's public list of games for the search, Steam's poster art for the **Poster** view, and the Xbox Store's box art for console badges. |
+| **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. |
 | **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it. That's the only thing it sends; nothing is posted or changed on your account. |
 
 ---
@@ -202,7 +203,7 @@ The plugin doesn't ship any game art of its own. Everything you see is loaded fr
 | Picture | Source |
 |---|---|
 | **Square** game icons (search suggestions, recents, the preview card and notifications) | Discord's own app icons, from Discord's CDN (`cdn.discordapp.com`) |
-| **Poster** art (the tall covers in recents) | Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`), only for games Discord links to Steam. Anything without a Steam poster falls back to Discord's square icon. |
+| **Poster** art (the tall covers in recents) | First the Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`); for games it doesn't have, Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`). Only for games Discord links to those stores; anything else falls back to Discord's square icon. |
 | **Box art** (your activity and the preview card, with any badge except Desktop) | The Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`), only for games Discord links to the Xbox Store. Discord then serves it to your friends through its own image proxy. Anything else keeps Discord's square icon. |
 | Platform logos (XBOX, PlayStation, Meta, Android, Apple) | [Simple Icons](https://simpleicons.org), released under CC0 and built into the plugin |
 | Other menu icons (joystick, controller, clock and so on) | Drawn for this plugin |
@@ -233,7 +234,7 @@ The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+F
 
 ---
 ## Privacy notice
-No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, poster art from Steam's public store data, and box art from the Xbox Store's public catalog; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. It only changes what others see on your profile and never installs, launches or runs the game.
+No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. It only changes what others see on your profile and never installs, launches or runs the game.
 
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.
