@@ -5,6 +5,9 @@
 // @permissions hooks http
 
 /*
+ * NO LONGER MAINTAINED: 1.13.4 is the final JavaScript release. Development
+ * has moved to the Rust edition (2.0): github.com/steb-git/custom-game-activity
+ *
  * Supported: Sunbird desktop (Windows, macOS, Linux).
  * Not on Android or iOS: the plugin works through phoenix.gateway.onSend,
  * which Sunbird only provides on desktop. Mobile has no outgoing gateway hook.
@@ -227,6 +230,12 @@ async function resolveGameName(id) {
  * Settings UI
  * ===================================================================== */
 const settings = phoenix.settings.define({
+  legacyNotice: {
+    type: "notice",
+    title: "No longer maintained",
+    description:
+      "This JavaScript version won't get any more updates or fixes. Development has moved to the Rust edition (2.0), with a new menu, live preview and box art: get it from github.com/steb-git/custom-game-activity (needs Sunbird v0.8.2 or newer).",
+  },
   platformNotice: {
     type: "notice",
     title: "Works on Windows, macOS & Linux",
