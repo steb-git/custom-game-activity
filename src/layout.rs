@@ -253,17 +253,19 @@ pub fn tile_lines(name: &str) -> (String, String) {
 /// The details view's frames, in pieces, each the same 46 wide as the top
 /// frame (so they line up with the menu's margins): two corners, a divider
 /// between panes, and the panes. The poster's pane, the info's and the "at
-/// a glance" facts' beside it; the stats' three panes; the screenshots' one.
+/// a glance" facts' beside it; the stats' and the links' panes; the
+/// screenshots' one.
 pub const DETAILS_POSTER_PANE: u32 = 10;
 pub const GLANCE_PANE: u32 = 9;
 pub const DETAILS_INFO_PANE: u32 = LIVE_PANE + STATUS_PANE - DETAILS_POSTER_PANE - GLANCE_PANE - 1;
-pub const STAT_PANES: [u32; 3] = [14, 14, 14];
+pub const STATS_PANE: u32 = 25;
+pub const LINKS_PANE: u32 = LIVE_PANE + STATUS_PANE - STATS_PANE;
 pub const SHOTS_PANE: u32 = LIVE_PANE + STATUS_PANE + 1;
 /// The top frame's width in pieces, which those match.
 const FRAME_PIECES: u32 = LIVE_PANE + STATUS_PANE + 3;
 const _: () = assert!(
    DETAILS_POSTER_PANE + DETAILS_INFO_PANE + GLANCE_PANE + 4 == FRAME_PIECES
-      && STAT_PANES[0] + STAT_PANES[1] + STAT_PANES[2] + 4 == FRAME_PIECES
+      && STATS_PANE + LINKS_PANE + 3 == FRAME_PIECES
       && SHOTS_PANE + 2 == FRAME_PIECES
 );
 /// The banner across the top, the menu's width at Steam's library banner's

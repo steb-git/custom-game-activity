@@ -23,9 +23,12 @@ use crate::{
       ART_SWITCH,
       CardView,
       DETAILS_BACK,
+      DETAILS_COMMUNITY,
       DETAILS_LOAD,
       DETAILS_REMOVE,
       DETAILS_STEAM,
+      DETAILS_TRAILER,
+      DETAILS_WIKI,
       DETAILS_XBOX,
       ENABLED,
       MANUAL_BUTTON,
@@ -95,6 +98,7 @@ use crate::{
    strings::{
       clip_name,
       safe,
+      url_encode,
       valid_id,
    },
    sunbird::plugin::{
@@ -671,6 +675,10 @@ pub async fn handle(tag: u32, event: Event) {
          false
       },
       (DETAILS_BACK..=DETAILS_XBOX, Event::Press) => details_pressed(tag),
+      (DETAILS_COMMUNITY..=DETAILS_TRAILER, Event::Press) => {
+         open_link(tag);
+         false
+      },
       (tag, Event::Press) => {
          pressed(tag);
          true
@@ -809,6 +817,52 @@ fn open_store_page(steam: bool) {
    {
       write(Level::Warn, &format!("open {url}: {err:?}"));
       toast("Couldn't open the store page.");
+   }
+}
+
+/// Opens one of the details view's links in the browser: the shown game's
+/// Steam Community hub (`DETAILS_COMMUNITY`), its PC Gaming Wiki page (by
+/// its Steam app when it has one, else a search), or a search for its
+/// trailers.
+fn open_link(tag: u32) {
+   let url = with(|state| {
+      let page = state.page.as_ref()?;
+      let (_, game) = page.viewing.as_ref()?;
+      let steam = state
+         .details
+         .get(&game.id)
+         .or(page.partial.as_ref())
+         .map(|details| details.steam_id.clone())
+         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+      let name = game.display_name();
+      match tag {
+         DETAILS_COMMUNITY => steam.map(|id| format!("https://steamcommunity.com/app/{id}")),
+         DETAILS_WIKI => {
+            Some(steam.map_or_else(
+               || {
+                  format!(
+                     "https://www.pcgamingwiki.com/w/index.php?search={}",
+                     url_encode(name)
+                  )
+               },
+               |id| format!("https://www.pcgamingwiki.com/api/appid.php?appid={id}"),
+            ))
+         },
+         DETAILS_TRAILER => {
+            Some(format!(
+               "https://www.youtube.com/results?search_query={}",
+               url_encode(&format!("{name} trailer"))
+            ))
+         },
+         _ => None,
+      }
+   })
+   .flatten();
+   if let Some(url) = url
+      && let Err(err) = open_url(&url)
+   {
+      write(Level::Warn, &format!("open {url}: {err:?}"));
+      toast("Couldn't open the link.");
    }
 }
 

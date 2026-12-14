@@ -58,6 +58,7 @@ use crate::{
       GREY,
       HEADING_LINE,
       LABEL_LINE,
+      LINKS_PANE,
       LIVE_PANE,
       LIVE_X,
       PANE_PAD,
@@ -74,7 +75,7 @@ use crate::{
       SCREENSHOTS,
       SHOTS_PANE,
       SOURCE_BADGE_PX,
-      STAT_PANES,
+      STATS_PANE,
       STATUS_LABEL_W,
       STATUS_PANE,
       STATUS_X,
@@ -233,6 +234,12 @@ pub const PAGE_OFFSET: u32 = 200;
 /// measured in Discord, Load is 60px (its minimum), the gap 4, Remove 72,
 /// and the bare label's button about 123, a space about 3.7.
 const PAGE_LABEL: &str = "\u{a0}\u{a0}View Game Page\u{a0}\u{a0}";
+/// The details view's link buttons: the game's Steam Community hub, its
+/// PC Gaming Wiki page and a search for its trailers. Past every numbered
+/// range below `STATIC`.
+pub const DETAILS_COMMUNITY: u32 = 900;
+pub const DETAILS_WIKI: u32 = 901;
+pub const DETAILS_TRAILER: u32 = 902;
 /// How many games a grid row holds.
 const GRID_COLUMNS: u8 = 5;
 /// Text, icons and rows nothing listens to.
@@ -247,7 +254,9 @@ const _: () = assert!(
       && RECENT_BASE as usize + RECENTS <= PLAYED_BASE as usize
       && PLAYED_BASE as usize + RECENTS <= (RECENT_BASE + REMOVE_OFFSET) as usize
       && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= (RECENT_BASE + PAGE_OFFSET) as usize
-      && (PLAYED_BASE + PAGE_OFFSET) as usize + RECENTS <= STATIC as usize
+      && (PLAYED_BASE + PAGE_OFFSET) as usize + RECENTS <= DETAILS_COMMUNITY as usize
+      && DETAILS_COMMUNITY < DETAILS_TRAILER
+      && DETAILS_TRAILER < STATIC
 );
 
 /// Which row of Status Details a [`StatusLine`] is.
@@ -1523,40 +1532,109 @@ pub struct Standing {
    of:    usize,
 }
 
-/// The stats of a game, in three panes of one frame, each with its icon, its
-/// value in its colour, what it counts, and where the game stands by it.
-fn stats_frame(stats: Stats, standings: [Option<Standing>; 3]) -> Result<Node, String> {
+/// How wide a stat's value-and-label column is, so the rank pills line up.
+const STAT_WORDS_W: u32 = 190;
+
+/// The game's stats on the left, each a row with its icon, its value in its
+/// colour over what it counts, and where the game stands by it; how tall
+/// they are (px).
+fn stats_pane(stats: Stats, standings: [Option<Standing>; 3]) -> Result<(Node, u32), String> {
    let tiles = [
       (JOYSTICK, stats.played.to_string(), "Times played"),
       (PEN, stats.set.to_string(), "Times set as your game"),
       (CLOCK, shown_time(stats.shown_ms), "Shown as your status"),
    ];
-   let heading = lines_px(1, HEADING_LINE);
-   let body = lines_px(1, BODY_LINE);
-   let words_px = stacked(&[heading, body, BADGE_PX], GAP_XS);
-   let (tall, top) = fit(words_px);
-   let mut panes = Vec::with_capacity(tiles.len());
-   for (at, ((path, value, label), wide)) in tiles.iter().zip(STAT_PANES).enumerate() {
-      let words = aligned_column(Space::Xs, Align::Start)?;
+   let pane = aligned_column(Space::Md, Align::Start)?;
+   pane.insert(&text("YOUR STATS", TextStyle::Label)?, None);
+   let mut heights = vec![lines_px(1, LABEL_LINE)];
+   for (at, (path, value, label)) in tiles.iter().enumerate() {
+      let words = aligned_column(Space::None, Align::Start)?;
+      words.insert(&spacer(STAT_WORDS_W, 0)?, None);
       words.insert(
          &colored(value, TextStyle::Heading, Some(STAT_COLORS[at]))?,
          None,
       );
       words.insert(&text(label, TextStyle::Muted)?, None);
-      let standing = standings[at];
-      let (note, color) = match standing {
+      let (note, color) = match standings[at] {
          Some(Standing { of: 1, .. }) => ("ONLY GAME SO FAR".to_owned(), STAT_LEAD),
          Some(Standing { place: 1, .. }) => ("TOP OF YOUR GAMES".to_owned(), STAT_LEAD),
          Some(Standing { place, of }) => (format!("#{place} OF {of} GAMES"), PREVIEW_PILL),
          None => ("NOT YET".to_owned(), PREVIEW_PILL),
       };
-      words.insert(&badge(&note, color)?, None);
-      let tile = row(Space::Md)?;
-      tile.insert(&glyph(path)?, None);
-      tile.insert(&words, None);
-      panes.push((pane(&lowered(&unstretched(&tile)?, top)?, PANE_PAD)?, wide));
+      let line = row(Space::Md)?;
+      line.insert(&glyph(path)?, None);
+      line.insert(&words, None);
+      line.insert(&badge(&note, color)?, None);
+      pane.insert(&line, None);
+      heights.push(lines_px(1, HEADING_LINE) + lines_px(1, BODY_LINE));
    }
-   framed_split(&panes, tall, Paint::Faint)
+   Ok((pane, stacked(&heights, GAP_MD)))
+}
+
+/// How wide the link buttons are: the links' pane less its padding, the
+/// divider's half piece, each button's icon and the gap after it.
+const LINK_BUTTON_W: u32 = LINKS_PANE * PIECE_PX - PANE_PAD * 2 - PIECE_PX / 2 - ICON_PX - GAP_SM;
+
+/// The game's links on the right, each a wide button after its icon: its
+/// store pages, its Steam Community hub, PC Gaming Wiki and its trailers; how
+/// tall they are (px).
+fn links_pane(ready: Option<&Details>) -> Result<(Node, u32), String> {
+   let steam = ready.is_some_and(|details| !details.steam_id.is_empty());
+   let xbox = ready.is_some_and(|details| !details.xbox_id.is_empty());
+   let mut links = Vec::new();
+   if steam {
+      links.push((DETAILS_STEAM, "Steam Store Page", store_logo(true)));
+   }
+   if xbox {
+      links.push((DETAILS_XBOX, "XBOX Store Page", store_logo(false)));
+   }
+   if steam {
+      links.push((DETAILS_COMMUNITY, "Steam Community", store_logo(true)));
+   }
+   links.push((DETAILS_WIKI, "PCGamingWiki", crate::icons::icon(MONITOR)));
+   links.push((
+      DETAILS_TRAILER,
+      "Trailers on YouTube",
+      crate::icons::icon(PICTURE),
+   ));
+   let pane = aligned_column(Space::Sm, Align::Start)?;
+   pane.insert(&text("LINKS", TextStyle::Label)?, None);
+   let mut heights = vec![lines_px(1, LABEL_LINE)];
+   for (tag, label, logo) in links {
+      let line = row(Space::Sm)?;
+      line.insert(&icon_node(logo)?, None);
+      line.insert(
+         &details_button(
+            tag,
+            &padded_label(label, LINK_BUTTON_W),
+            ButtonStyle::Secondary,
+         )?,
+         None,
+      );
+      pane.insert(&line, None);
+      heights.push(BUTTON_PX);
+   }
+   Ok((pane, stacked(&heights, GAP_SM)))
+}
+
+/// The stats and the links side by side in one frame, their tops level.
+fn stats_and_links(
+   stats: Stats,
+   standings: [Option<Standing>; 3],
+   ready: Option<&Details>,
+) -> Result<Node, String> {
+   let (left, left_px) = stats_pane(stats, standings)?;
+   let (right, right_px) = links_pane(ready)?;
+   let (tall, top) = fit(left_px.max(right_px));
+   crate::ui::framed_split_aligned(
+      &[
+         (pane(&lowered(&left, top)?, PANE_PAD)?, STATS_PANE),
+         (pane(&lowered(&right, top)?, PANE_PAD)?, LINKS_PANE),
+      ],
+      tall,
+      Paint::Faint,
+      Align::Start,
+   )
 }
 
 /// The "at a glance" pane beside the info: the game's icon, then the
@@ -1703,38 +1781,10 @@ fn info_frame(
    )
 }
 
-/// The store pages' buttons on the right of their own line, if the game is
-/// on a store.
-fn store_line(ready: Option<&Details>) -> Result<Option<Node>, String> {
-   let mut stores = Vec::new();
-   if let Some(details) = ready {
-      if !details.steam_id.is_empty() {
-         stores.push((
-            DETAILS_STEAM,
-            "Steam Store Page",
-            ButtonStyle::Secondary,
-            Some(true),
-         ));
-      }
-      if !details.xbox_id.is_empty() {
-         stores.push((
-            DETAILS_XBOX,
-            "XBOX Store Page",
-            ButtonStyle::Secondary,
-            Some(false),
-         ));
-      }
-   }
-   if stores.is_empty() {
-      return Ok(None);
-   }
-   let (pages, pages_px) = button_group(&stores)?;
-   spread(&spacer(0, 0)?, 0, &pages, pages_px).map(Some)
-}
 /// A game's details, in place of the menu's sections, laid out like a store
 /// page: Back on the right, its banner, its poster beside its logo, name,
 /// genres, facts and description and the store's facts at a glance, in one
-/// frame with Load and Remove under the poster, its store pages' buttons, its
+/// frame with Load and Remove under the poster, its stats beside its links, its
 /// stats, its screenshots, where it all came from, and a wide button back to
 /// the settings.
 fn details_view(
@@ -1771,12 +1821,8 @@ fn details_view(
    }
 
    view.insert(&info_frame(game, art, details)?, None);
-   if let Some(line) = store_line(ready)? {
-      view.insert(&line, None);
-   }
 
-   view.insert(&frame_title("Your Stats")?, None);
-   view.insert(&stats_frame(stats, standings)?, None);
+   view.insert(&stats_and_links(stats, standings, ready)?, None);
 
    if let Some(details) = ready.filter(|details| !details.screenshots.is_empty()) {
       view.insert(&frame_title("Screenshots")?, None);
