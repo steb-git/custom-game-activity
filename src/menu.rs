@@ -1784,8 +1784,8 @@ fn info_frame(
 /// A game's details, in place of the menu's sections, laid out like a store
 /// page: Back on the right, its banner, its poster beside its logo, name,
 /// genres, facts and description and the store's facts at a glance, in one
-/// frame with Load and Remove under the poster, its stats beside its links, its
-/// stats, its screenshots, where it all came from, and a wide button back to
+/// frame with Load and Remove under the poster, its stats beside its links,
+/// its screenshots, where it all came from, and a wide button back to
 /// the settings.
 fn details_view(
    game: &Game,
