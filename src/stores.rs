@@ -132,6 +132,10 @@ async fn get_json(url: String) -> Result<Value, String> {
       .ok_or_else(|| "Unexpected response".to_owned())
 }
 
+/// A public mirror of Steam's app info, which names where newer apps keep
+/// their library logo.
+const STEAM_APP_INFO: &str = "https://api.steamcmd.net/v1/info";
+
 /// Steam's store details for one app.
 const STEAM_DETAILS: &str = "https://store.steampowered.com/api/appdetails";
 /// How many of a game's Steam apps are tried for its details, when there's
@@ -420,11 +424,41 @@ async fn steam_art(id: &str) -> Result<(String, String), String> {
 }
 
 /// Steam's transparent wordmark logo for app `id` and its size, if it has
-/// one. Only the start of the file is asked for: a PNG's size is in its
-/// first 24 bytes. Some newer apps keep their art in hashed folders and
-/// have no logo at this address (3527290, say): they show their name alone.
+/// one. Only the start of a file is asked for: a PNG's size is in its first
+/// 24 bytes.
 async fn steam_logo(id: &str) -> Result<Option<(String, u32, u32)>, String> {
-   let url = format!("{STEAM_ASSETS}/steam/apps/{id}/logo.png");
+   if let Some(logo) = logo_at(format!("{STEAM_ASSETS}/steam/apps/{id}/logo.png")).await? {
+      return Ok(Some(logo));
+   }
+   // Newer apps keep it in a hashed folder that only their app info names:
+   // Steam's own is for its client only, so ask a public mirror of it.
+   let info = get_json(format!("{STEAM_APP_INFO}/{id}")).await?;
+   let file = info
+      .get("data")
+      .and_then(|data| data.get(id))
+      .and_then(|app| app.get("common"))
+      .and_then(|common| common.get("library_assets_full"))
+      .and_then(|assets| assets.get("library_logo"))
+      .and_then(|logo| logo.get("image"))
+      .map_or_default(|image| field(&image, "english"));
+   // "logo.png" was just tried.
+   let usable = !file.is_empty()
+      && file != "logo.png"
+      && std::path::Path::new(&file)
+         .extension()
+         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+      && !file.contains("..")
+      && !file.contains('\\')
+      && !file.contains('?')
+      && !file.starts_with('/');
+   if !usable {
+      return Ok(None);
+   }
+   logo_at(format!("{STEAM_ASSETS}/steam/apps/{id}/{file}")).await
+}
+
+/// The PNG at `url` and its size, if it's there.
+async fn logo_at(url: String) -> Result<Option<(String, u32, u32)>, String> {
    let response = fetch(Request {
       method:  Method::Get,
       url:     url.clone(),
@@ -515,7 +549,7 @@ fn xbox_glance(product: &Value, market: Option<&Value>) -> Vec<(String, String)>
          .unwrap_or(0);
       if let Some(average) = average.filter(|_| count > 0) {
          glance.push((
-            "Xbox rating".to_owned(),
+            "XBOX rating".to_owned(),
             format!("{average:.1} ★ ({})", thousands(count)),
          ));
       }

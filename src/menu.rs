@@ -676,7 +676,7 @@ fn title_section(title: &str) -> Result<Node, String> {
 /// Where the plugin works and what it was tested on, at the page's foot, one
 /// Where the plugin's game data comes from, for the footer.
 const DATA_SOURCES: &str =
-   "Game names and icons from Discord; art and details from Steam and the Xbox Store.";
+   "Game names and icons from Discord; art and details from Steam and the XBOX Store.";
 
 /// short line each (a long one runs off the page).
 fn support_lines() -> Result<Node, String> {
@@ -1075,7 +1075,7 @@ fn activity_art_row(box_art: bool) -> Result<Node, String> {
    block.insert(&unstretched(&line)?, None);
    block.insert(
       &text(
-         "Box art shows with any platform badge except None and Desktop, for games on the Xbox \
+         "Box art shows with any platform badge except None and Desktop, for games on the XBOX \
           Store.",
          TextStyle::Muted,
       )?,
@@ -1283,6 +1283,9 @@ pub enum DetailsState<'a> {
 /// A store's colour, for its badge on the details view.
 const STEAM_BLUE: u32 = 0x1A_9F_FF;
 const XBOX_GREEN: u32 = 0x10_7C_10;
+
+/// How large the game's icon is drawn above its facts at a glance.
+const GLANCE_ICON: u32 = 64;
 
 /// How wide Sunbird draws an icon, in pixels.
 const ICON_PX: u32 = 20;
@@ -1555,12 +1558,18 @@ fn stats_frame(stats: Stats, standings: [Option<Standing>; 3]) -> Result<Node, S
    framed_split(&panes, tall, Paint::Faint)
 }
 
-/// The "at a glance" pane beside the info: the store's facts, each a small
-/// label over its value, and how tall it is (px).
-fn glance_pane(details: &DetailsState<'_>) -> Result<(Node, u32), String> {
+/// The "at a glance" pane beside the info: the game's icon, then the
+/// store's facts, each a small label over its value, and how tall it is
+/// (px).
+fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), String> {
    let glance = aligned_column(Space::Sm, Align::Start)?;
+   let mut heights = Vec::new();
+   if let Some(icon) = game.icon_url() {
+      glance.insert(&picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
+      heights.push(GLANCE_ICON);
+   }
    glance.insert(&text("AT A GLANCE", TextStyle::Label)?, None);
-   let mut heights = vec![lines_px(1, LABEL_LINE)];
+   heights.push(lines_px(1, LABEL_LINE));
    let facts = match details {
       DetailsState::Ready(details) => details.glance.as_slice(),
       _ => &[],
@@ -1590,7 +1599,7 @@ fn sources_note(details: &DetailsState<'_>) -> Result<Node, String> {
          stores.push("Steam");
       }
       if details.source == "Xbox Store" || details.xbox_art {
-         stores.push("the Xbox Store");
+         stores.push("the XBOX Store");
       }
    }
    stores.push("Discord");
@@ -1627,7 +1636,7 @@ fn info_frame(
    details: &DetailsState<'_>,
 ) -> Result<Node, String> {
    let (info, info_px) = details_info(game, details)?;
-   let (glance, glance_px) = glance_pane(details)?;
+   let (glance, glance_px) = glance_pane(game, details)?;
    let poster = aligned_column(Space::None, Align::Start)?;
    let (art_w, art_h) = match art {
       Some((url, true)) => {
@@ -1688,7 +1697,7 @@ fn button_line(ready: Option<&Details>) -> Result<Node, String> {
       if !details.xbox_id.is_empty() {
          stores.push((
             DETAILS_XBOX,
-            "Xbox Store Page",
+            "XBOX Store Page",
             ButtonStyle::Secondary,
             Some(false),
          ));

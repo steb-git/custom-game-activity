@@ -373,9 +373,14 @@ pub fn button_px(label: &str) -> u32 {
    ((width_px(label) * 1.05) as u32 + 25).max(60)
 }
 /// Its screenshots: up to four in a row, 16:9.
-pub const SCREENSHOTS: usize = 4;
-pub const SCREENSHOT_W: u32 = 200;
-pub const SCREENSHOT_H: u32 = 113;
+const SHOT_COUNT: u32 = 4;
+pub const SCREENSHOTS: usize = SHOT_COUNT as usize;
+/// As wide as fills their frame's pane with the panes' padding on both sides
+/// and the row's 12px between them. The frame's right line runs down the
+/// middle of its piece (its left one on its edge), so half a piece less.
+pub const SCREENSHOT_W: u32 =
+   (SHOTS_PANE * PIECE_PX - PIECE_PX / 2 - 2 * PANE_PAD - 12 * (SHOT_COUNT - 1)) / SHOT_COUNT;
+pub const SCREENSHOT_H: u32 = SCREENSHOT_W * 9 / 16;
 
 /// `text` broken into lines at most `width` pixels wide (Sunbird's text
 /// doesn't wrap by itself), between words where it can and inside a word
