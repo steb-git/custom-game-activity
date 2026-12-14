@@ -46,10 +46,12 @@ use crate::{
       STATUS_PANE,
       STATUS_X,
       TILE_TEXT_H,
+      TILE_W,
       TOP_FRAME_TALL,
       YELLOW,
       result_name,
       result_rows,
+      tile_lines,
    },
    platform::{
       PLATFORMS,
@@ -994,14 +996,48 @@ fn activity_art_row(box_art: bool) -> Result<Node, String> {
    Ok(block)
 }
 
-/// One game in a grid: its art, its full name, then its buttons.
-fn tile(game: &Game, art: Option<&(String, bool)>, buttons: &[Node]) -> Result<Node, String> {
-   let item = aligned_column(Space::Xs, Align::Center)?;
-   if let Some((url, portrait)) = art {
-      let height = if *portrait { POSTER_H } else { POSTER_W };
-      item.insert(&picture(url.clone(), POSTER_W, height)?, None);
+/// How tall a tile's art is: a poster, or a square icon.
+const fn art_height(art: Option<&(String, bool)>) -> u32 {
+   match art {
+      Some((_, true)) => POSTER_H,
+      _ => POSTER_W,
    }
-   item.insert(&text(game.display_name(), TextStyle::Body)?, None);
+}
+
+/// One game in a grid: its art, its name on two lines, then its buttons.
+/// Every tile is [`TILE_W`] wide, its art takes `art_h` (the row's tallest)
+/// and its name two lines even when one is enough, so the buttons of every
+/// tile line up, in both recents groups.
+fn tile(
+   game: &Game,
+   art: Option<&(String, bool)>,
+   art_h: u32,
+   buttons: &[Node],
+) -> Result<Node, String> {
+   let item = aligned_column(Space::Xs, Align::Center)?;
+   item.insert(&spacer(TILE_W, 0)?, None);
+   let art_box = aligned_column(Space::None, Align::Center)?;
+   if let Some((url, _)) = art {
+      art_box.insert(&picture(url.clone(), POSTER_W, art_height(art))?, None);
+   }
+   let short = art_h.saturating_sub(if art.is_some() { art_height(art) } else { 0 });
+   if short > 0 {
+      art_box.insert(&spacer(POSTER_W, short)?, None);
+   }
+   item.insert(&art_box, None);
+   // Discord doesn't wrap this text: it's broken into lines here. A
+   // non-breaking space keeps an empty line its height.
+   let lines: [String; 2] = tile_lines(game.display_name()).into();
+   let name = aligned_column(Space::None, Align::Center)?;
+   for line in lines {
+      let line = if line.is_empty() {
+         "\u{a0}".to_owned()
+      } else {
+         line
+      };
+      name.insert(&text(&line, TextStyle::Body)?, None);
+   }
+   item.insert(&name, None);
    let line = row(Space::Xs)?;
    for button in buttons {
       line.insert(button, None);
@@ -1036,8 +1072,11 @@ fn grid_of(tiles: &[Node], height: u32) -> Result<Node, String> {
       cell.insert(&line, None);
       grid.insert(&cell, None);
    }
+   // As wide as a tile, so a group with fewer games keeps the same columns.
    for _ in 0..filler {
-      grid.insert(&column(Space::Xs)?, None);
+      let cell = column(Space::None)?;
+      cell.insert(&spacer(TILE_W, 0)?, None);
+      grid.insert(&cell, None);
    }
    Ok(grid)
 }
@@ -1071,22 +1110,20 @@ fn shelf(
    };
 
    if grid {
-      let mut tiles = Vec::with_capacity(games.len());
-      for (at, (game, poster)) in (0u32..).zip(games) {
-         tiles.push(tile(game, poster.as_ref(), &[load(at)?, remove(at)?])?);
-      }
-      // The art, the name and the buttons under it.
+      // Every tile's art takes the tallest's height.
       let tallest = games
          .iter()
-         .map(|(_, poster)| {
-            if poster.as_ref().is_some_and(|(_, portrait)| *portrait) {
-               POSTER_H
-            } else {
-               POSTER_W
-            }
-         })
+         .map(|(_, poster)| art_height(poster.as_ref()))
          .max()
          .unwrap_or(POSTER_W);
+      let mut tiles = Vec::with_capacity(games.len());
+      for (at, (game, poster)) in (0u32..).zip(games) {
+         tiles.push(tile(game, poster.as_ref(), tallest, &[
+            load(at)?,
+            remove(at)?,
+         ])?);
+      }
+      // The art, the name and the buttons under it.
       block.insert(&grid_of(&tiles, tallest + TILE_TEXT_H)?, None);
    } else {
       let list = column(Space::Sm)?;

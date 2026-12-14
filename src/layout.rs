@@ -107,9 +107,146 @@ pub const TOP_FRAME_TALL: u32 = 7;
 /// How wide the status labels' column is (icon, gap, "Status Priority").
 pub const STATUS_LABEL_W: u32 = 132;
 
-/// About how tall a grid tile's name and buttons are, under its art.
-pub const TILE_TEXT_H: u32 = 60;
+/// How wide every grid tile is, in pixels: its Load and Remove buttons
+/// (about 136px) with a little room, and five to a row with the rules
+/// between them still fit the menu (about 910px).
+pub const TILE_W: u32 = 150;
+/// About how tall a grid tile's two name lines and buttons are, under its
+/// art (the width spacer adds a gap too).
+pub const TILE_TEXT_H: u32 = 84;
+/// About how many pixels one unit of [`char_units`] takes in Discord's body
+/// text, measured on the recents: "Crazy Taxi: World Tour" 125px, "Minecraft
+/// Dungeons II" 126px, "Street Fighter X Tekken" 134px and "Grand Theft
+/// Auto: San Andreas" 178px all come out within a few pixels, a little over
+/// rather than under.
+const UNIT_PX: f32 = 6.3;
 
+/// About how wide `ch` is, in units of a lowercase letter: capitals are
+/// wider, M and W wider still, spaces and thin letters narrower, CJK and
+/// emoji about twice, and marks that join the letter before them nothing.
+const fn char_units(ch: char) -> f32 {
+   if is_joining(ch) {
+      0.0
+   } else if is_wide(ch) {
+      2.0
+   } else {
+      match ch {
+         ' ' => 0.55,
+         'i' | 'l' | 'j' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.5,
+         'M' | 'W' => 1.7,
+         'm' | 'w' => 1.4,
+         _ if ch.is_uppercase() => 1.35,
+         _ => 1.0,
+      }
+   }
+}
+
+/// Whether `ch` is drawn about twice as wide as a Latin letter: Hangul,
+/// CJK, kana, full-width forms and emoji (punctuation like "…" isn't).
+const fn is_wide(ch: char) -> bool {
+   matches!(
+      ch,
+      '\u{1100}'..='\u{115F}'
+         | '\u{2600}'..='\u{27BF}'
+         | '\u{2E80}'..='\u{A4CF}'
+         | '\u{AC00}'..='\u{D7A3}'
+         | '\u{F900}'..='\u{FAFF}'
+         | '\u{FE30}'..='\u{FE4F}'
+         | '\u{FF00}'..='\u{FF60}'
+         | '\u{FFE0}'..='\u{FFE6}'
+         | '\u{1F000}'..='\u{1FAFF}'
+         | '\u{20000}'..='\u{3FFFD}'
+   )
+}
+
+/// Whether `ch` belongs to the character before it (an accent, a variation
+/// selector, a skin tone, a zero-width joiner), so a line never breaks
+/// right before it.
+const fn is_joining(ch: char) -> bool {
+   matches!(
+      ch,
+      '\u{300}'..='\u{36F}'
+         | '\u{200D}'
+         | '\u{20E3}'
+         | '\u{FE00}'..='\u{FE0F}'
+         | '\u{1F3FB}'..='\u{1F3FF}'
+   )
+}
+
+/// About how wide `text` is in body text, in pixels.
+fn width_px(text: &str) -> f32 {
+   text.chars().map(char_units).sum::<f32>() * UNIT_PX
+}
+
+/// A tile's width, in pixels.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "a pixel count, far under f32's range"
+)]
+const fn tile_px() -> f32 {
+   TILE_W as f32
+}
+
+/// Whether `text` fits a tile's line.
+fn fits(text: &str) -> bool {
+   width_px(text) <= tile_px()
+}
+
+/// The longest start of `text` at most `room` pixels wide, never ending
+/// right before a joining mark or right after a joiner.
+fn prefix_within(text: &str, room: f32) -> String {
+   let chars = text.chars().collect::<Vec<_>>();
+   let mut used = 0.0;
+   let mut end = 0;
+   while let Some(&ch) = chars.get(end) {
+      let px = char_units(ch) * UNIT_PX;
+      if used + px > room {
+         break;
+      }
+      used += px;
+      end += 1;
+   }
+   while end > 0 && end < chars.len() && (is_joining(chars[end]) || chars[end - 1] == '\u{200D}') {
+      end -= 1;
+   }
+   chars[..end].iter().collect()
+}
+
+/// A grid tile's name on two lines at most, so every tile keeps the same
+/// width and its buttons stay in line: broken between words where it can
+/// (inside a word too long for a line), and cut short with "…" past the
+/// second line. The second line is empty when one is enough.
+pub fn tile_lines(name: &str) -> (String, String) {
+   let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+   if fits(&name) {
+      return (name, String::new());
+   }
+   // The first line: as many whole words as fit, else as much of the
+   // first word as fits.
+   let mut first = String::new();
+   for word in name.split(' ') {
+      let tried = if first.is_empty() {
+         word.to_owned()
+      } else {
+         format!("{first} {word}")
+      };
+      if !fits(&tried) {
+         break;
+      }
+      first = tried;
+   }
+   if first.is_empty() {
+      first = prefix_within(&name, tile_px());
+   }
+   let rest = name[first.len()..].trim_start();
+   let second = if fits(rest) {
+      rest.to_owned()
+   } else {
+      let cut = prefix_within(rest, tile_px() - width_px("…"));
+      format!("{}…", cut.trim_end())
+   };
+   (first, second)
+}
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -157,6 +294,51 @@ mod tests {
       assert!(result_rows(&names(5, 40)).len() > 1);
       // A name too long for any row still gets one.
       assert_eq!(result_rows(&names(2, 500)), [1, 1]);
+   }
+
+   #[test]
+   fn tile_names_take_two_lines_at_most() {
+      // Short names: one line.
+      assert_eq!(tile_lines("Balatro"), ("Balatro".to_owned(), String::new()));
+      assert_eq!(
+         tile_lines("Street Fighter X Tekken"),
+         ("Street Fighter X Tekken".to_owned(), String::new())
+      );
+      // Broken between words.
+      assert_eq!(
+         tile_lines("Grand Theft Auto: San Andreas"),
+         ("Grand Theft Auto: San".to_owned(), "Andreas".to_owned())
+      );
+      // Too long for two lines: cut short, and every line fits.
+      let (first, second) = tile_lines(&"Very Long Name ".repeat(10));
+      assert!(fits(&first) && fits(&second), "{first} / {second}");
+      assert!(second.ends_with('…'));
+      // One word too long for a line is broken inside.
+      let (first, second) = tile_lines(&"a".repeat(60));
+      assert!(!first.is_empty() && fits(&first) && fits(&second));
+      // Wide characters count about twice.
+      let (first, _) = tile_lines(&"游".repeat(30));
+      assert!(fits(&first) && first.chars().count() < 15);
+      // "…" is narrow, so a cut line still fits.
+      assert!(!is_wide('…') && is_wide('游') && is_wide('한') && is_wide('🎮'));
+      // Capitals are wider: an all-caps name this long doesn't pass as one
+      // line, though it has as many letters as one that does.
+      assert!(fits("Street Fighter X Tekken"));
+      assert!(!fits("FINAL FANTASY VII REMAKE"));
+      let (first, second) = tile_lines("FINAL FANTASY VII REMAKE");
+      assert!(fits(&first) && fits(&second) && !second.is_empty());
+      // Emoji count about twice.
+      assert!(!fits(&"🎮".repeat(20)));
+      // An accent stays with its letter.
+      let accented = "e\u{301}".repeat(40);
+      let (first, second) = tile_lines(&accented);
+      assert!(!first.ends_with('e') || !second.starts_with('\u{301}'));
+      assert!(!second.starts_with('\u{301}') && !first.is_empty());
+      // Extra spaces don't count.
+      assert_eq!(
+         tile_lines("  Halo   Infinite "),
+         ("Halo Infinite".to_owned(), String::new())
+      );
    }
 
    #[test]
