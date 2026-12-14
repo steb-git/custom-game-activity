@@ -1285,7 +1285,7 @@ const STEAM_BLUE: u32 = 0x1A_9F_FF;
 const XBOX_GREEN: u32 = 0x10_7C_10;
 
 /// How large the game's icon is drawn above its facts at a glance.
-const GLANCE_ICON: u32 = 64;
+const GLANCE_ICON: u32 = 112;
 
 /// How wide Sunbird draws an icon, in pixels.
 const ICON_PX: u32 = 20;
@@ -1565,7 +1565,15 @@ fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), S
    let glance = aligned_column(Space::Sm, Align::Start)?;
    let mut heights = Vec::new();
    if let Some(icon) = game.icon_url() {
-      glance.insert(&picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
+      // In the middle of the pane between its two lines: its left one sits
+      // half a piece before it, its right one half a piece past its end.
+      let centred = row(Space::None)?;
+      centred.insert(
+         &spacer((GLANCE_PANE * PIECE_PX - GLANCE_ICON) / 2 - PANE_PAD, 0)?,
+         None,
+      );
+      centred.insert(&picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
+      glance.insert(&centred, None);
       heights.push(GLANCE_ICON);
    }
    glance.insert(&text("AT A GLANCE", TextStyle::Label)?, None);
@@ -1653,7 +1661,9 @@ fn info_frame(
       None => (DETAILS_ICON, 0),
    };
    let (tall, top) = fit(info_px.max(glance_px).max(art_h));
-   let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w) / 2;
+   // Centred between the frame's left line (on the edge of the piece before
+   // the pane) and the divider (half a piece past the pane).
+   let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w + PIECE_PX / 2) / 2;
    framed_split(
       &[
          (

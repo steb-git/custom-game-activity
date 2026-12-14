@@ -254,7 +254,7 @@ pub fn tile_lines(name: &str) -> (String, String) {
 /// frame (so they line up with the menu's margins): two corners, a divider
 /// between panes, and the panes. The poster's pane, the info's and the "at
 /// a glance" facts' beside it; the stats' three panes; the screenshots' one.
-pub const DETAILS_POSTER_PANE: u32 = 9;
+pub const DETAILS_POSTER_PANE: u32 = 10;
 pub const GLANCE_PANE: u32 = 9;
 pub const DETAILS_INFO_PANE: u32 = LIVE_PANE + STATUS_PANE - DETAILS_POSTER_PANE - GLANCE_PANE - 1;
 pub const STAT_PANES: [u32; 3] = [14, 14, 14];
@@ -278,8 +278,8 @@ pub const PANE_PAD: u32 = 12;
 pub const DETAILS_TEXT_PX: u32 = DETAILS_INFO_PANE * PIECE_PX - PANE_PAD - 16;
 /// The largest a game's wordmark logo is drawn, in pixels, keeping its
 /// shape.
-pub const LOGO_MAX_W: u32 = 360;
-pub const LOGO_MAX_H: u32 = 80;
+pub const LOGO_MAX_W: u32 = 420;
+pub const LOGO_MAX_H: u32 = 110;
 
 /// How tall Sunbird draws its text and badges, in half pixels (a line is the
 /// font size plus 5px: body 13.5px, heading 17px, label 12px), and the 2px
@@ -306,16 +306,16 @@ pub const fn lines_px(lines: u32, line: u32) -> u32 {
 }
 
 /// The size to draw a `width` x `height` logo at: as large as fits
-/// [`LOGO_MAX_W`] x [`LOGO_MAX_H`], never larger than half its own size (its
-/// pixels are drawn two to one, for sharp high-DPI screens), keeping its shape.
+/// [`LOGO_MAX_W`] x [`LOGO_MAX_H`], never larger than its own size, keeping
+/// its shape.
 pub fn logo_size(width: u32, height: u32) -> Option<(u32, u32)> {
    if width == 0 || height == 0 {
       return None;
    }
    let (w, h) = (u64::from(width), u64::from(height));
    // The largest scale (as a fraction over `w * h`) that fits both limits.
-   let by_width = u64::from(LOGO_MAX_W.min(width / 2)) * h;
-   let by_height = u64::from(LOGO_MAX_H.min(height / 2)) * w;
+   let by_width = u64::from(LOGO_MAX_W.min(width)) * h;
+   let by_height = u64::from(LOGO_MAX_H.min(height)) * w;
    let scaled = by_width.min(by_height);
    let draw_w = u32::try_from(scaled / h).ok()?;
    let draw_h = u32::try_from(scaled / w).ok()?;
@@ -344,8 +344,8 @@ pub fn pill_px(label: &str) -> u32 {
 pub const DETAILS_LINES: usize = 6;
 /// The game's poster in the details view (2:3), and its icon when it has
 /// no poster.
-pub const DETAILS_POSTER_W: u32 = 160;
-pub const DETAILS_POSTER_H: u32 = 240;
+pub const DETAILS_POSTER_W: u32 = 188;
+pub const DETAILS_POSTER_H: u32 = 282;
 pub const DETAILS_ICON: u32 = 128;
 /// How wide the "at a glance" pane's text may run, in pixels.
 pub const GLANCE_TEXT_PX: u32 = GLANCE_PANE * PIECE_PX - PANE_PAD - 8;
@@ -581,17 +581,15 @@ mod tests {
    #[test]
    fn logos_keep_their_shape() {
       // Elden Ring's 640x98: as wide as allowed, its shape kept.
-      assert_eq!(logo_size(640, 98), Some((320, 49)));
+      assert_eq!(logo_size(640, 98), Some((420, 64)));
       // Balatro's 640x256: held to the height.
-      assert_eq!(logo_size(640, 256), Some((200, 80)));
-      // Portal's 640x50: thin, never past half its size.
-      assert_eq!(logo_size(640, 50), Some((320, 25)));
-      // A big one: limited by the width.
-      assert_eq!(logo_size(2000, 300), Some((360, 54)));
+      assert_eq!(logo_size(640, 256), Some((275, 110)));
+      // Minecraft Dungeons II's 640x350.
+      assert_eq!(logo_size(640, 350), Some((201, 110)));
+      // A small one isn't blown up.
+      assert_eq!(logo_size(200, 50), Some((200, 50)));
       assert_eq!(logo_size(0, 10), None);
-      assert_eq!(logo_size(1, 1), None);
    }
-
    #[test]
    fn button_widths_match_discords() {
       // Measured in Discord: Load 60 (its minimum), Remove 72, "Xbox Store
