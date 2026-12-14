@@ -1664,11 +1664,14 @@ fn info_frame(
    let (tall, top) = fit(info_px.max(glance_px).max(art_h));
    // Centred between the frame's left line (on the edge of the piece before
    // the pane) and the divider (half a piece past the pane).
+   // The poster in the middle of its pane's height, however tall the info
+   // beside it runs (the other panes keep a shared top).
+   let poster_top = (tall * PIECE_PX).saturating_sub(art_h + 1) / 2;
    let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w + PIECE_PX / 2) / 2;
    crate::ui::framed_split_aligned(
       &[
          (
-            pane(&lowered(&poster, top)?, poster_pad)?,
+            pane(&lowered(&poster, poster_top)?, poster_pad)?,
             DETAILS_POSTER_PANE,
          ),
          (pane(&lowered(&info, top)?, PANE_PAD)?, DETAILS_INFO_PANE),
