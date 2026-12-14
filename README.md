@@ -68,7 +68,9 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
   
 <img width="937" height="222" alt="image" src="https://github.com/user-attachments/assets/f71c7b53-c545-4d49-8a06-5a234838db4c" />
 
-  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance, including **Activity Art**: whether your activity is showing the game's **Box art** or Discord's **Game icon** (and why, if the box art couldn't be used). And every time you pick a game or change the badge, an **Applying… · *game name*** notification pops up, followed by **Game status set** with the game's picture and a quick rundown (custom title, activity art, which game wins) once it's on your profile. In between, the card's timer and the **Status** row say **Applying…**.
+  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance, including **Activity Art**: whether your activity is showing the game's **Box art** or Discord's **Game icon** (and why, if the box art couldn't be used). 
+  
+  And every time you pick a game or change the badge, an **Applying… · *game name*** notification pops up, followed by **Game status set** with the game's picture and a quick rundown (custom title, activity art, which game wins) once it's on your profile. In between, the card's timer and the **Status** row say **Applying…**.
 
 <img width="416" height="124" alt="image" src="https://github.com/user-attachments/assets/d0775af6-c0c1-4d10-9160-f3a6c52536a8" />
 
@@ -76,13 +78,17 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
   
 <img width="950" height="325" alt="image" src="https://github.com/user-attachments/assets/43d98e9e-95d4-400f-8db5-8f5e8ee31b77" />
 
-  Start typing a name like "Halo" or "Minecraft" and suggestions appear as you type, each with its icon, straight from Discord's own list of games. Click one and you're set. No need to spell it perfectly: typos ("minecarft"), initials ("gta", "rdr2"), numbers for Roman numerals ("gta 6"), words in any order and missing letters ("mncrft") all find it. Prefer the button? Press **Search**, and press it again to jump to the next match.
+  Start typing a name like "Halo" or "Minecraft" and suggestions appear as you type, each with its icon, straight from Discord's own list of games. Click one and you're set. No need to spell it perfectly: typos ("minecarft"), initials ("gta", "rdr2"), numbers for Roman numerals ("gta 6"), words in any order and missing letters ("mncrft") all find it. 
+  
+  Prefer the button? Press **Search**, and press it again to jump to the next match.
 
 ### 🕘 **Your recent games, one click away**
 
 <img width="951" height="714" alt="image" src="https://github.com/user-attachments/assets/84caaf34-f784-47cd-abaf-e6f1cde341fd" />
 
-  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it). Each game gets the art of its standard edition, not an Ultimate edition or a DLC pack.
+  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it). 
+  
+  Each game gets the art of its standard edition, not an Ultimate edition or a DLC pack.
 
   <!-- 📸 SCREENSHOT 7 · Recents.
        Show: "Your custom games" and "Games you played" as a Grid with Poster art.
@@ -97,7 +103,9 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="446" height="186" alt="image" src="https://github.com/user-attachments/assets/0c8a3418-24d7-4cbc-a5ee-84b36f81b3fb" />
 
-  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). Prefer the icon? Flip **Activity art**, just below the preview and **Show my custom game**, from **Box art** to **Game icon**.
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). 
+  
+  Prefer the icon? Flip **Activity art**, just below the preview and **Show my custom game**, from **Box art** to **Game icon**.
 
 <img width="931" height="177" alt="image" src="https://github.com/user-attachments/assets/caf86bd8-ae87-4699-b2ea-bfa7e396abeb" />
 
