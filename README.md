@@ -248,7 +248,7 @@ The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+F
 
 ---
 ## Credits
-- **@viniwalkersp** on Discord, for the idea behind applying changes automatically (switching your status for a moment instead of asking you to set Idle).
+- **@viniwalkersp** on Discord ([GitHub](https://github.com/viniwalkersp)), for the idea behind applying changes automatically (switching your status for a moment instead of asking you to set Idle).
 
 ---
 
