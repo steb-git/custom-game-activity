@@ -135,6 +135,8 @@ async fn get_json(url: String) -> Result<Value, String> {
 /// A public mirror of Steam's app info, which names where newer apps keep
 /// their library logo.
 const STEAM_APP_INFO: &str = "https://api.steamcmd.net/v1/info";
+/// Where Steam keeps the icons its client puts on the desktop.
+const STEAM_ICONS: &str = "https://cdn.fastly.steamstatic.com/steamcommunity/public/images/apps";
 
 /// Steam's store details for one app.
 const STEAM_DETAILS: &str = "https://store.steampowered.com/api/appdetails";
@@ -190,9 +192,9 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
    // The Xbox Store's details when Steam has none, or just its banner when
    // Steam has no banner.
    if let Some(id) = &xbox
-      && details.as_ref().is_none_or(|found| {
-         found.banner.is_empty() || found.poster.is_empty() || found.icon.is_empty()
-      })
+      && details
+         .as_ref()
+         .is_none_or(|found| found.banner.is_empty() || found.poster.is_empty())
    {
       match xbox_details(id).await {
          Ok(Some(found)) => {
@@ -204,10 +206,6 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
                   }
                   if steam.poster.is_empty() && !found.poster.is_empty() {
                      steam.poster = found.poster;
-                     steam.xbox_art = true;
-                  }
-                  if steam.icon.is_empty() && !found.icon.is_empty() {
-                     steam.icon = found.icon;
                      steam.xbox_art = true;
                   }
                },
@@ -325,6 +323,11 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
       write(Level::Debug, &format!("logo {id}: {err}"));
       None
    });
+   // As much a nicety as the logo.
+   let icon = steam_icon(id).await.unwrap_or_else(|err| {
+      write(Level::Debug, &format!("icon {id}: {err}"));
+      String::new()
+   });
    let glance = steam_glance(&info);
    let details = Details {
       description: plain_text(&field(&info, "short_description")),
@@ -335,7 +338,7 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
       screenshots,
       banner,
       poster,
-      icon: String::new(),
+      icon,
       logo,
       xbox_art: false,
       glance,
@@ -435,13 +438,9 @@ async fn steam_logo(id: &str) -> Result<Option<(String, u32, u32)>, String> {
    if let Some(logo) = logo_at(format!("{STEAM_ASSETS}/steam/apps/{id}/logo.png")).await? {
       return Ok(Some(logo));
    }
-   // Newer apps keep it in a hashed folder that only their app info names:
-   // Steam's own is for its client only, so ask a public mirror of it.
-   let info = get_json(format!("{STEAM_APP_INFO}/{id}")).await?;
-   let file = info
-      .get("data")
-      .and_then(|data| data.get(id))
-      .and_then(|app| app.get("common"))
+   // Newer apps keep it in a hashed folder that only their app info names.
+   let file = steam_common(id)
+      .await?
       .and_then(|common| common.get("library_assets_full"))
       .and_then(|assets| assets.get("library_logo"))
       .and_then(|logo| logo.get("image"))
@@ -460,6 +459,61 @@ async fn steam_logo(id: &str) -> Result<Option<(String, u32, u32)>, String> {
       return Ok(None);
    }
    logo_at(format!("{STEAM_ASSETS}/steam/apps/{id}/{file}")).await
+}
+
+/// The common part of app `id`'s app info: Steam's own is for its client
+/// only, so this asks a public mirror of it.
+async fn steam_common(id: &str) -> Result<Option<Value>, String> {
+   let info = get_json(format!("{STEAM_APP_INFO}/{id}")).await?;
+   Ok(info
+      .get("data")
+      .and_then(|data| data.get(id))
+      .and_then(|app| app.get("common")))
+}
+
+/// Steam's icon for app `id` as its client puts it on the desktop, if it's
+/// larger than the 32px one Discord has: an ICO file holding it at several
+/// sizes, often up to 256px. Only its header is asked for, to see.
+async fn steam_icon(id: &str) -> Result<String, String> {
+   let file = steam_common(id)
+      .await?
+      .map_or_default(|common| field(&common, "clienticon"));
+   if file.is_empty() || !file.chars().all(|ch| ch.is_ascii_hexdigit()) {
+      return Ok(String::new());
+   }
+   let url = format!("{STEAM_ICONS}/{id}/{file}.ico");
+   let response = fetch(Request {
+      method:  Method::Get,
+      url:     url.clone(),
+      headers: vec![("Range".to_owned(), "bytes=0-1023".to_owned())],
+      body:    None,
+   })
+   .await
+   .map_err(|err| {
+      write(Level::Debug, &format!("icon: {err:?}"));
+      "couldn't load the icon".to_owned()
+   })?;
+   if response.status >= 400 {
+      return Ok(String::new());
+   }
+   Ok(if ico_largest(&response.body).is_some_and(|px| px > 32) {
+      url
+   } else {
+      String::new()
+   })
+}
+
+/// How wide the largest picture in an ICO file is, from its header: their
+/// count at byte 4, then 16 bytes for each, the first its width (0 for 256).
+fn ico_largest(bytes: &[u8]) -> Option<u32> {
+   if bytes.get(..4) != Some(&[0, 0, 1, 0]) {
+      return None;
+   }
+   let count = usize::from(u16::from_le_bytes([*bytes.get(4)?, *bytes.get(5)?]));
+   (0..count)
+      .filter_map(|at| bytes.get(6 + 16 * at))
+      .map(|&width| if width == 0 { 256 } else { u32::from(width) })
+      .max()
 }
 
 /// The PNG at `url` and its size, if it's there.
@@ -642,9 +696,6 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       .chain(uris("TitledHeroArt"))
       .next()
       .map_or_default(|uri| format!("https:{uri}?w=1200&h=387&mode=crop&q=80"));
-   let icon = uris("BoxArt")
-      .next()
-      .map_or_default(|uri| format!("https:{uri}?w=320&h=320&q=85"));
    let poster = uris("Poster")
       .next()
       .map_or_default(|uri| format!("https:{uri}?w=320&h=480&q=80"));
@@ -677,7 +728,7 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       screenshots,
       banner,
       poster,
-      icon,
+      icon: String::new(),
       logo: None,
       xbox_art: false,
       glance,
@@ -1241,6 +1292,19 @@ async fn box_art_for(mut game: Game) -> Result<Option<BoxArt>, String> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn ico_sizes_come_from_the_header() {
+      let mut ico = vec![0, 0, 1, 0, 3, 0];
+      for width in [16_u8, 0, 48] {
+         ico.push(width);
+         ico.extend([0; 15]);
+      }
+      assert_eq!(ico_largest(&ico), Some(256));
+      assert_eq!(ico_largest(&ico[..6 + 16]), Some(16));
+      assert_eq!(ico_largest(b"\x89PNG\r\n"), None);
+      assert_eq!(ico_largest(&[0, 0, 1]), None);
+   }
 
    #[test]
    fn reads_png_sizes() {

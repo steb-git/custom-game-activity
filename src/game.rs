@@ -86,8 +86,8 @@ pub struct Details {
    pub banner:      String,
    /// A tall 2:3 poster, or empty.
    pub poster:      String,
-   /// A large square picture of the game (the XBOX Store's box art), for
-   /// where Discord's icon is too small, or empty.
+   /// Steam's large icon for the game (an ICO file up to 256px), for where
+   /// Discord's 32px one is too small, or empty.
    pub icon:        String,
    /// The game's transparent wordmark logo and its size in pixels, if it has
    /// one.

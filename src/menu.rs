@@ -1724,7 +1724,7 @@ fn stats_and_links(
 fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), String> {
    let glance = aligned_column(Space::Sm, Align::Start)?;
    let mut heights = Vec::new();
-   // The store's large square art, else Discord's icon.
+   // Steam's large icon, else Discord's.
    let store_icon = match details {
       DetailsState::Ready(details) if !details.icon.is_empty() => Some(details.icon.clone()),
       _ => None,
