@@ -16,6 +16,7 @@ use exports::sunbird::plugin::{
    ui_handler::Event,
 };
 use sunbird::plugin::{
+   discord::get as api_get,
    discord_write::{
       Write as ApiWrite,
       WriteMethod,
@@ -84,16 +85,21 @@ use sunbird::plugin::{
 // ---------------------------------------------------------------------------
 
 const PAGE_TITLE: &str = "Custom Game Activity";
-const APPLY_REMINDER: &str = "Set your status to Idle once to show it.";
+const APPLY_REMINDER: &str = "It shows on your profile in a moment.";
+/// The manual way, for when the automatic status switch can't be done.
+const MANUAL_APPLY: &str = "Set your status to Idle once to show it.";
 const BAD_ID: &str = "That doesn't look like a Game ID. It should be 17 to 20 digits.";
 
-const APPLY_TEXT: &str =
-   "After each change, set your status to Idle once, then switch back. That makes Discord show it.";
+const APPLY_TEXT: &str = "Changes show on your profile by themselves: the plugin switches your \
+                          status for a moment and back, and friends keep seeing your usual one. \
+                          If a change doesn't show, set your status to Idle once, then switch \
+                          back.";
 const ABOUT_TEXT: &str =
    "Show any game as your Playing status, with game search, console badges and custom titles.";
 const REPO: &str = "github.com/steb-git/custom-game-activity";
 const SUPPORT_TEXT: &str = "Works on Windows, macOS & Linux. Not on Android or iOS yet: Sunbird's \
-                            mobile app doesn't have the hook this plugin needs.";
+                            mobile app doesn't have the hook this plugin needs. Tested on Discord \
+                            v2.0.1000825; on other versions the account bar button may not show.";
 
 /// `(value, label)`; the value is what Discord's `platform` field takes.
 const PLATFORMS: [(&str, &str); 10] = [
@@ -645,6 +651,10 @@ struct Page {
    shown:          Vec<Game>,
 }
 
+#[expect(
+   clippy::struct_excessive_bools,
+   reason = "independent view and session flags, not a state machine"
+)]
 struct State {
    config:        Config,
    search:        Search,
@@ -673,6 +683,20 @@ struct State {
    page:          Option<Page>,
    pages:         u64,
    _send_hook:    Option<SendHook>,
+   /// The last presence update (`d`) the client sent, as it sent it.
+   client_d:      String,
+   /// What went out in its place (the same text when it was kept).
+   sent:          String,
+   /// How many presence updates the client has sent.
+   frames:        u64,
+   /// While a status switch applies a change: the update whose status,
+   /// `since` and `afk` go out instead, so friends keep seeing the usual one.
+   hold:          Option<String>,
+   /// Bumped by each apply request; only the newest one runs.
+   apply_gen:     u64,
+   applying:      bool,
+   /// The automatic switch didn't work this session: changes need Idle.
+   manual_apply:  bool,
    /// The account bar button, kept so it stays.
    account:       Option<(Node, Mounted)>,
    /// The status its tooltip shows.
@@ -922,7 +946,7 @@ fn show_preview(game: &Game, detail: &str, platform: &str, title: &str) {
    }
    banner(
       &format!("Game status set · {}", shown_name(game, title)),
-      &format!("{badge}\n{APPLY_REMINDER}"),
+      &format!("{badge}\n{}", apply_reminder()),
       game.icon_url().as_deref(),
    );
 }
@@ -1514,6 +1538,330 @@ fn rewrite(d: &str) -> Option<String> {
          .then(|| payload.to_text())
    })
    .flatten()
+}
+
+// ---------------------------------------------------------------------------
+// Applying a change
+// ---------------------------------------------------------------------------
+//
+// Discord sends a presence update (which `rewrite` changes) only when
+// something in it changes, like the status. So to show a change right away,
+// the status is switched in the account's settings for a moment and back:
+// Discord answers each switch with an update. While that runs, the updates
+// keep the status friends saw before (`keep_status`), so all they see change
+// is the game.
+
+/// The account's `PreloadedUserSettings`.
+const SETTINGS_PATH: &str = "/users/@me/settings-proto/1";
+/// How long a burst of changes is waited out before they're applied.
+const APPLY_PAUSE_MS: u32 = 700;
+/// How long Discord gets to send its update after a status switch.
+const SWITCH_WAIT_MS: u64 = 4000;
+
+/// How to make a change show: by itself, or with the user's Idle once.
+fn apply_reminder() -> &'static str {
+   if with(|state| state.manual_apply).unwrap_or(false) {
+      MANUAL_APPLY
+   } else {
+      APPLY_REMINDER
+   }
+}
+
+/// `d` with the status, `since` and `afk` of the update `hold`.
+fn keep_status(d: &str, hold: &str) -> Option<String> {
+   let payload = Value::parse(d)?;
+   let hold = Value::parse(hold)?;
+   for key in ["status", "since", "afk"] {
+      if let Some(value) = hold.get(key) {
+         payload.set(key, &value.to_text());
+      }
+   }
+   Some(payload.to_text())
+}
+
+/// The activities of a presence update, as text.
+fn activities(d: &str) -> String {
+   Value::parse(d)
+      .and_then(|payload| payload.get("activities"))
+      .map_or_default(|list| list.to_text())
+}
+
+/// Whether friends see other activities than the next update would carry.
+fn out_of_date() -> bool {
+   let Some(client_d) = with(|state| state.client_d.clone()) else {
+      return false;
+   };
+   if client_d.is_empty() {
+      // No update seen since the plugin started (installed or turned on
+      // with Discord running): one is needed if there's a game to show.
+      return with(|state| state.config.enabled && state.config.active_id().is_some())
+         .unwrap_or(false);
+   }
+   let next = rewrite(&client_d).unwrap_or(client_d);
+   with(|state| activities(&next) != activities(&state.sent)).unwrap_or(false)
+}
+
+/// Shows the latest changes on the profile, once they stop coming.
+async fn apply_now() {
+   let Some(generation) = with(|state| {
+      state.apply_gen += 1;
+      state.apply_gen
+   }) else {
+      return;
+   };
+   sleep(APPLY_PAUSE_MS).await;
+   let go = with(|state| {
+      let go = state.apply_gen == generation && !state.applying && !state.manual_apply;
+      state.applying |= go;
+      go
+   })
+   .unwrap_or(false);
+   if !go {
+      return;
+   }
+   // Changes made while a switch runs are caught by the next round.
+   for _ in 0..3 {
+      if !out_of_date() || !switch_status().await {
+         break;
+      }
+   }
+   with(|state| state.applying = false);
+}
+
+/// Waits until the client has sent more than `seen` presence updates.
+async fn update_after(seen: u64) -> bool {
+   let start = now();
+   while now().saturating_sub(start) < SWITCH_WAIT_MS {
+      if with(|state| state.frames > seen).unwrap_or(true) {
+         return true;
+      }
+      sleep(100).await;
+   }
+   false
+}
+
+/// Switches the status for a moment and back, so Discord sends a fresh
+/// presence update. Returns whether that worked.
+async fn switch_status() -> bool {
+   let chosen = match chosen_status().await {
+      Ok(status) => status,
+      Err(err) => return give_up(&format!("couldn't read the status: {err}"), None),
+   };
+   // Nobody sees an invisible user's activities, and going visible sends
+   // an update anyway.
+   if chosen == "invisible" {
+      return false;
+   }
+   let Some((mut hold, seen)) = with(|state| (state.client_d.clone(), state.frames)) else {
+      return false;
+   };
+   if hold.is_empty() {
+      hold = format!(r#"{{"status":{},"since":0,"afk":false}}"#, quote(&chosen));
+   }
+   let shown = Value::parse(&hold)
+      .and_then(|d| d.get("status"))
+      .and_then(|status| status.text())
+      .unwrap_or_else(|| chosen.clone());
+   // A status that differs from both the chosen and the shown one (they
+   // differ when Discord set Idle because the user is away).
+   let Some(temp) = ["idle", "dnd", "online"]
+      .into_iter()
+      .find(|status| *status != chosen && *status != shown)
+   else {
+      return false;
+   };
+
+   with(|state| state.hold = Some(hold));
+   if let Err(err) = set_status(temp).await {
+      with(|state| state.hold = None);
+      return give_up(&format!("couldn't switch the status: {err}"), None);
+   }
+   let answered = update_after(seen).await;
+   let seen = with(|state| state.frames).unwrap_or(0);
+   let mut restored = set_status(&chosen).await;
+   if restored.is_err() {
+      sleep(1000).await;
+      restored = set_status(&chosen).await;
+   }
+   if restored.is_ok() {
+      update_after(seen).await;
+   }
+   with(|state| state.hold = None);
+
+   if let Err(err) = restored {
+      return give_up(
+         &format!("couldn't switch the status back: {err}"),
+         Some(&chosen),
+      );
+   }
+   if !answered {
+      return give_up("Discord sent no presence update after the switch", None);
+   }
+   write(
+      Level::Info,
+      &format!("custom-game-activity: applied ({chosen} → {temp} → {chosen})"),
+   );
+   true
+}
+
+/// Stops switching the status for this session and says what to do instead.
+/// Returns `false`, for `switch_status`.
+fn give_up(reason: &str, stuck: Option<&str>) -> bool {
+   write(
+      Level::Warn,
+      &format!("custom-game-activity: automatic apply off: {reason}"),
+   );
+   with(|state| state.manual_apply = true);
+   refresh_page();
+   match stuck {
+      Some(status) => {
+         banner(
+            "Status not switched back",
+            &format!(
+               "Couldn't switch your status back to {}. Please set it again.",
+               status_name(status)
+            ),
+            None,
+         );
+      },
+      None => {
+         banner(
+            "Change not shown yet",
+            &format!("Couldn't show it by itself. {MANUAL_APPLY}"),
+            None,
+         );
+      },
+   }
+   false
+}
+
+fn status_name(status: &str) -> &str {
+   match status {
+      "online" => "Online",
+      "idle" => "Idle",
+      "dnd" => "Do Not Disturb",
+      other => other,
+   }
+}
+
+/// The status picked in Discord (online, idle, dnd or invisible).
+async fn chosen_status() -> Result<String, String> {
+   let response = api_get(SETTINGS_PATH.to_owned())
+      .await
+      .map_err(|err| format!("{err:?}"))?;
+   if response.status >= 400 {
+      return Err(format!("HTTP {}", response.status));
+   }
+   let proto = Value::parse(&response.body)
+      .and_then(|body| body.get("settings"))
+      .and_then(|settings| settings.text())
+      .and_then(|text| from_base64(&text))
+      .ok_or("unreadable settings")?;
+   // status (11) → status (1) → value (1); left out, it's online.
+   Ok(proto_bytes(&proto, 11)
+      .and_then(|status| proto_bytes(status, 1))
+      .and_then(|value| proto_bytes(value, 1))
+      .and_then(|text| std::str::from_utf8(text).ok())
+      .filter(|text| !text.is_empty())
+      .unwrap_or("online")
+      .to_owned())
+}
+
+/// Sets the status in the account's settings, which every Discord the
+/// account is signed in to follows.
+async fn set_status(status: &str) -> Result<(), String> {
+   let wrap = |number: u8, inner: &[u8]| {
+      let mut out = vec![(number << 3) | 2, u8::try_from(inner.len()).unwrap_or(0)];
+      out.extend_from_slice(inner);
+      out
+   };
+   let proto = wrap(11, &wrap(1, &wrap(1, status.as_bytes())));
+   let response = api_send(ApiWrite {
+      method: WriteMethod::Patch,
+      path:   SETTINGS_PATH.to_owned(),
+      body:   Some(format!(r#"{{"settings":{}}}"#, quote(&to_base64(&proto)))),
+   })
+   .await
+   .map_err(|err| format!("{err:?}"))?;
+   if response.status >= 400 {
+      return Err(format!("HTTP {}", response.status));
+   }
+   Ok(())
+}
+
+/// The last length-delimited field `number` of protobuf `proto`.
+fn proto_bytes(mut proto: &[u8], number: u64) -> Option<&[u8]> {
+   fn varint(proto: &mut &[u8]) -> Option<u64> {
+      let mut value = 0u64;
+      for shift in (0..64).step_by(7) {
+         let (&byte, rest) = proto.split_first()?;
+         *proto = rest;
+         value |= u64::from(byte & 0x7F) << shift;
+         if byte < 0x80 {
+            return Some(value);
+         }
+      }
+      None
+   }
+   let mut found = None;
+   while !proto.is_empty() {
+      let key = varint(&mut proto)?;
+      match key & 7 {
+         0 => {
+            varint(&mut proto)?;
+         },
+         1 => proto = proto.get(8..)?,
+         5 => proto = proto.get(4..)?,
+         2 => {
+            let len = usize::try_from(varint(&mut proto)?).ok()?;
+            let (bytes, rest) = proto.split_at_checked(len)?;
+            proto = rest;
+            if key >> 3 == number {
+               found = Some(bytes);
+            }
+         },
+         _ => break,
+      }
+   }
+   found
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn to_base64(bytes: &[u8]) -> String {
+   let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+   for chunk in bytes.chunks(3) {
+      let n = chunk
+         .iter()
+         .enumerate()
+         .fold(0u32, |n, (at, &byte)| n | u32::from(byte) << (16 - 8 * at));
+      for at in 0..4 {
+         out.push(if at <= chunk.len() {
+            char::from(BASE64[(n >> (18 - 6 * at)) as usize & 63])
+         } else {
+            '='
+         });
+      }
+   }
+   out
+}
+
+fn from_base64(text: &str) -> Option<Vec<u8>> {
+   let mut out = Vec::with_capacity(text.len() / 4 * 3);
+   let (mut n, mut bits) = (0u32, 0u32);
+   for byte in text
+      .bytes()
+      .filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=')
+   {
+      let digit = BASE64.iter().position(|&c| c == byte)?;
+      n = (n << 6) | u32::try_from(digit).ok()?;
+      bits += 6;
+      if bits >= 8 {
+         bits -= 8;
+         out.push(u8::try_from((n >> bits) & 0xFF).ok()?);
+      }
+   }
+   Some(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -2145,9 +2493,9 @@ fn define_settings(config: &Config) {
          key:         ENABLED_KEY.to_owned(),
          title:       "Show my custom game".to_owned(),
          description: Some(
-            "Changes show after you set your status to Idle once. You can switch back right \
-             after. If you flip the switch in the menu, this one may still show the old position; \
-             the menu's switch is always right."
+            "Changes show by themselves. If one doesn't, set your status to Idle once, then \
+             switch back. If you flip the switch in the menu, this one may still show the old \
+             position; the menu's switch is always right."
                .to_owned(),
          ),
          kind:        Kind::Switch(SwitchSpec {
@@ -2160,7 +2508,8 @@ fn define_settings(config: &Config) {
          title:       "Open menu".to_owned(),
          description: Some(
             "Pick a game, a platform badge and a title. Also in the account bar at the bottom \
-             left."
+             left (tested on Discord v2.0.1000825; on other versions that button may not show, so \
+             use this one)."
                .to_owned(),
          ),
          kind:        Kind::Button(Some(icon(JOYSTICK))),
@@ -2181,6 +2530,8 @@ struct CardView {
    since:    Option<u64>,
    /// The store box art the activity shows with this badge, if found.
    box_art:  Option<String>,
+   /// Changes need the user's Idle (see [`State::manual_apply`]).
+   manual:   bool,
 }
 
 impl CardView {
@@ -2197,20 +2548,21 @@ impl CardView {
          title: state.config.title.clone(),
          since,
          box_art: state.box_art().map(|art| art.url.clone()),
+         manual: state.manual_apply,
       }
    }
 
-   /// The green line: the elapsed time and how to apply a change, or how to
-   /// start it showing.
+   /// The green line: the elapsed time, or how it starts showing.
    fn time(&self) -> String {
       self.since.map_or_else(
-         || "Set your status to Idle once to show it".to_owned(),
-         |since| {
-            format!(
-               "{} · Changed something? Set Idle once",
-               elapsed(now().saturating_sub(since))
-            )
+         || {
+            if self.manual {
+               MANUAL_APPLY.trim_end_matches('.').to_owned()
+            } else {
+               "Showing in a moment".to_owned()
+            }
          },
+         |since| elapsed(now().saturating_sub(since)),
       )
    }
 
@@ -2861,7 +3213,7 @@ fn forget(base: u32, at: usize) {
 }
 
 /// The Activity art switch. Box art is fetched by `handle` after this, if
-/// it's needed; the change shows after the next Idle like any other.
+/// it's needed; then the change is applied like any other.
 fn set_activity_art(box_art: bool) {
    with(|state| state.config.box_art = box_art);
    save(
@@ -3369,7 +3721,11 @@ fn set_enabled(on: bool) {
    if !on {
       banner(
          "Custom game off",
-         "Custom game turned off. Set your status to Idle once to clear it.",
+         if with(|state| state.manual_apply).unwrap_or(false) {
+            "Custom game turned off. Set your status to Idle once to clear it."
+         } else {
+            "Custom game turned off. It clears from your profile in a moment."
+         },
          None,
       );
    } else if !preview_active("Turned on") {
@@ -3536,10 +3892,10 @@ fn recent_at(base: u32, at: usize) -> Option<Game> {
 struct CustomGameActivity;
 
 #[sunbird_sdk::plugin(
-   grants: [gateway_send, http, discord_write],
+   grants: [gateway_send, http, discord_read, discord_write],
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and custom titles",
-   version: "2.0.1",
+   version: "2.0.2",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
@@ -3574,6 +3930,13 @@ impl Plugin for CustomGameActivity {
          page: None,
          pages: 0,
          _send_hook: Some(hook),
+         client_d: String::new(),
+         sent: String::new(),
+         frames: 0,
+         hold: None,
+         apply_gen: 0,
+         applying: false,
+         manual_apply: false,
          account: account_button(PAGE_TITLE),
          account_shown: PAGE_TITLE.to_owned(),
       }));
@@ -3592,6 +3955,7 @@ impl Plugin for CustomGameActivity {
       if let (ENABLED_KEY, Setting::Switch(on)) = (key.as_str(), value) {
          set_enabled(on);
          fetch_box_art().await;
+         apply_now().await;
       }
    }
 
@@ -3609,7 +3973,20 @@ impl Plugin for CustomGameActivity {
       if op != 3 {
          return Verdict::Keep;
       }
-      rewrite(&d).map_or(Verdict::Keep, Verdict::Replace)
+      let mut out = rewrite(&d);
+      let hold = with(|state| {
+         state.frames += 1;
+         state.hold.clone()
+      })
+      .flatten();
+      if let Some(hold) = hold {
+         out = keep_status(out.as_deref().unwrap_or(&d), &hold).or(out);
+      }
+      with(|state| {
+         state.sent = out.clone().unwrap_or_else(|| d.clone());
+         state.client_d = d;
+      });
+      out.map_or(Verdict::Keep, Verdict::Replace)
    }
 }
 
@@ -3665,6 +4042,8 @@ async fn handle(tag: u32, event: Event) {
    // A new game, badge or on/off may need box art. Already-known art costs
    // nothing, so this runs after every event.
    fetch_box_art().await;
+   // Then, if what friends see is now out of date, update it.
+   apply_now().await;
 }
 
 /// A press on one of the menu's numbered buttons: a platform, a prediction,

@@ -53,6 +53,11 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 >
 > Version 2.0 needs Sunbird **v0.8.2** or newer, the first stable release that lets plugins adjust that status update. Older builds, including v0.8.1, refuse to install it with a message about `gateway-send`; if you see that, update Sunbird first. Still on an older Sunbird? Use the JavaScript version ([`js_prerust_FINAL`](https://github.com/steb-git/custom-game-activity/releases/tag/js_prerust_FINAL)).
 
+> [!WARNING]
+> **Which Discord version?**
+>
+> Version 2.0 is only tested on Discord **v2.0.1000825**. On other versions, the quick settings joystick in your account bar may not show up. If it's missing, open the menu from the plugin's settings instead: **Sunbird Settings** > **Plugins** > **Custom Game Activity** > **Open menu**.
+
 <!-- 📸 SCREENSHOT 2 (optional) · Where to see your Sunbird version.
      Show: Sunbird Settings > Updater (or wherever the version shows), with v0.8.2 visible,
      so people can check before installing. -->
@@ -146,11 +151,11 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
    - Open **Sunbird Settings**, go to **Plugins**, click <kbd>+File</kbd> and pick the file you downloaded.
    - Make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
-> Sunbird will ask you to allow three permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+> Sunbird will ask you to allow four permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
 
 <!-- 📸 SCREENSHOT 11 · Installing.
      Show: Sunbird Settings > Plugins with the +File button (an arrow or circle on it helps),
-     and/or the permission prompt listing Gateway send, HTTP and Discord write. -->
+     and/or the permission prompt listing Gateway send, HTTP, Discord read and Discord write. -->
 
 <!-- 📸 SCREENSHOT 12 · The plugin's settings panel.
      Show: the plugin expanded in Sunbird's Plugins list, with the "Show my custom game" switch
@@ -170,29 +175,31 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
    - Below the preview, under **Show my custom game**, **Activity art** picks what your activity shows with a console badge: the game's **Box art** (default) or its **Game icon**.
    - Type something under **Custom title** if you want a different name to show, then press **Apply**. Leave it empty to go back to the official name.
 
-### 4. **Make it show up**
-   - On the home screen, tap your profile info and set your status to **Idle** once.
-   - Want to be Online or Do Not Disturb? Switch back to it after that.
-   - That's it! Your game should now show on your profile, just like the preview at the top of the menu.
+### 4. **That's it!**
+   - Your game shows on your profile by itself a moment later, just like the preview at the top of the menu. The same goes for every change to the game, badge or title, and for turning the plugin off.
+   - Your own status dot may blink to another status for a second while it does that. Friends keep seeing your usual status.
 
-<!-- 📸 SCREENSHOT 13 · Setting Idle.
+<!-- 📸 SCREENSHOT 13 · Setting Idle by hand (only the fallback now; optional).
      Show: the status menu opened from your profile with "Idle" highlighted (an arrow on it helps). -->
 > [!IMPORTANT]
-> **Why the status switch?**
+> **Why the blink?**
 >
-> Due to technical limitations, Discord only updates your activity when your status changes, so switching to Idle tells it to show your new game right away. Do it again any time you change the game, badge or title, or after turning the plugin off. The green line in the preview and the **Game status set** notification will remind you.
+> Due to technical limitations, Discord only updates your activity when your status changes. So the plugin switches your status for a moment and back, which makes Discord send your new game right away. While it does, it keeps your usual status in what goes out, so friends see only the new game.
+>
+> If a change ever doesn't show (a **Change not shown yet** notification will tell you), do it by hand: tap your profile info and set your status to **Idle** once, then switch back. You're set to Invisible? Then there's nothing to show: friends don't see an invisible user's game.
 
 ---
 
 ## What it asks for
 
-When you install it, Sunbird lists three permissions. Here's what each one is for:
+When you install it, Sunbird lists four permissions. Here's what each one is for:
 
 | Permission | Why the plugin needs it |
 |---|---|
-| **Gateway send** | Adds your chosen game to the status update Discord sends. This is the heart of the plugin. |
+| **Gateway send** | Adds your chosen game to the status update Discord sends, and keeps your usual status in it while a change is being shown. This is the heart of the plugin. |
 | **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. |
-| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it. That's the only thing it sends; nothing is posted or changed on your account. |
+| **Discord read** | Reads which status you picked (Online, Idle, Do Not Disturb or Invisible) from your settings (`/users/@me/settings-proto/1`), so the plugin can put it back after showing a change. Nothing else is read. |
+| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
 
 ---
 
