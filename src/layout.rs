@@ -360,15 +360,20 @@ pub const GLANCE_TEXT_PX: u32 = GLANCE_PANE * PIECE_PX - PANE_PAD - 8;
 /// label, so this is how one spans a line.
 pub fn padded_label(label: &str, width: u32) -> String {
    let mut padded = label.to_owned();
-   loop {
-      let wider = format!("\u{a0}{padded}\u{a0}");
+   // One space at a time, on the right then the left, for the finest fit.
+   for at in 0.. {
+      let wider = if at % 2 == 0 {
+         format!("{padded}\u{a0}")
+      } else {
+         format!("\u{a0}{padded}")
+      };
       if button_px(&wider) > width {
-         return padded;
+         break;
       }
       padded = wider;
    }
+   padded
 }
-
 /// About how wide `label` is drawn as a heading (17px against body text's
 /// 13.5px), in pixels.
 #[expect(
@@ -395,7 +400,23 @@ pub fn heading_px(label: &str) -> u32 {
 pub fn button_px(label: &str) -> u32 {
    let spaces = label.chars().filter(|&ch| ch == '\u{a0}').count();
    let text: String = label.chars().filter(|&ch| ch != '\u{a0}').collect();
-   (width_px(&text) * 1.06 + spaces as f32 * 2.95 + 27.0).max(60.0) as u32
+   let px = width_px(&text) * 1.06 + spaces as f32 * 2.95 + 27.0 + measured_fix(&text);
+   px.max(60.0) as u32
+}
+
+/// How far the details view's fixed button labels came out from
+/// [`button_px`]'s reckoning when measured in Discord, in pixels: their
+/// letters' widths aren't all in [`char_units`], and a row of them must line
+/// up to the pixel.
+fn measured_fix(text: &str) -> f32 {
+   match text {
+      "Steam Community" => 7.0,
+      "PCGamingWiki" => 8.0,
+      "XBOX Store Page" => 1.0,
+      "Steam Store Page" | "Remove from recent" => -2.0,
+      "Trailers on YouTube" | "Load custom game activity" => -1.0,
+      _ => 0.0,
+   }
 }
 /// Its screenshots: up to four in a row, 16:9.
 const SHOT_COUNT: u32 = 4;
@@ -620,8 +641,8 @@ mod tests {
    fn padded_labels_fill_the_line() {
       let label = padded_label("Back to custom game activity settings", 898);
       let px = button_px(&label);
-      // Within one pair of spaces of the width, never past it.
-      assert!(px <= 898 && px > 898 - 8, "{px}");
+      // Within one space of the width, never past it.
+      assert!(px <= 898 && px > 898 - 4, "{px}");
       assert_eq!(
          label.trim_matches('\u{a0}'),
          "Back to custom game activity settings"

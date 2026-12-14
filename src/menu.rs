@@ -1560,11 +1560,15 @@ fn stat_column(
    for line in label.lines() {
       lines.insert(&text(line, TextStyle::Muted)?, None);
    }
+   // Always two lines tall, so every pane's pill sits level.
+   if line_count(&label) < 2 {
+      lines.insert(&spacer(0, lines_px(1, BODY_LINE))?, None);
+   }
    words.insert(&lines, None);
    column.insert(&words, None);
    column.insert(&badge(pill.0, pill.1)?, None);
    // One body line per label line (separate texts, nothing between).
-   let label_px = lines_px(1, BODY_LINE) * line_count(&label);
+   let label_px = lines_px(1, BODY_LINE) * 2;
    let words_px = value_px + GAP_XS + label_px;
    // The width spacer counts as an item, with a gap after it.
    let icon_px = ICON_PX * STAT_ICON_TILES;
@@ -1706,7 +1710,9 @@ fn stats_and_links(
       // divider half a piece past it.
       let before = if at == 0 { PIECE_PX } else { PIECE_PX / 2 };
       let pad = (STAT_PANE * PIECE_PX + PIECE_PX / 2).saturating_sub(before + STAT_TEXT_PX) / 2;
-      let down = (tall * PIECE_PX).saturating_sub(px + 1) / 2;
+      // Every stat from one top (the tallest in the middle), so they line
+      // up across the panes.
+      let down = (tall * PIECE_PX).saturating_sub(stats_px.max(px) + 1) / 2;
       panes.push((pane(&lowered(column, down)?, pad)?, STAT_PANE));
    }
    panes.push((pane(&lowered(&links, top)?, PANE_PAD)?, LINKS_PANE));
@@ -1718,7 +1724,12 @@ fn stats_and_links(
 fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), String> {
    let glance = aligned_column(Space::Sm, Align::Start)?;
    let mut heights = Vec::new();
-   if let Some(icon) = game.large_icon_url() {
+   // The store's large square art, else Discord's icon.
+   let store_icon = match details {
+      DetailsState::Ready(details) if !details.icon.is_empty() => Some(details.icon.clone()),
+      _ => None,
+   };
+   if let Some(icon) = store_icon.or_else(|| game.large_icon_url()) {
       // In the middle of the pane between its two lines: its left one sits
       // half a piece before it, its right one half a piece past its end.
       let centred = row(Space::None)?;

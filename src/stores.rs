@@ -190,9 +190,9 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
    // The Xbox Store's details when Steam has none, or just its banner when
    // Steam has no banner.
    if let Some(id) = &xbox
-      && details
-         .as_ref()
-         .is_none_or(|found| found.banner.is_empty() || found.poster.is_empty())
+      && details.as_ref().is_none_or(|found| {
+         found.banner.is_empty() || found.poster.is_empty() || found.icon.is_empty()
+      })
    {
       match xbox_details(id).await {
          Ok(Some(found)) => {
@@ -204,6 +204,10 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
                   }
                   if steam.poster.is_empty() && !found.poster.is_empty() {
                      steam.poster = found.poster;
+                     steam.xbox_art = true;
+                  }
+                  if steam.icon.is_empty() && !found.icon.is_empty() {
+                     steam.icon = found.icon;
                      steam.xbox_art = true;
                   }
                },
@@ -331,6 +335,7 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
       screenshots,
       banner,
       poster,
+      icon: String::new(),
       logo,
       xbox_art: false,
       glance,
@@ -637,6 +642,9 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       .chain(uris("TitledHeroArt"))
       .next()
       .map_or_default(|uri| format!("https:{uri}?w=1200&h=387&mode=crop&q=80"));
+   let icon = uris("BoxArt")
+      .next()
+      .map_or_default(|uri| format!("https:{uri}?w=320&h=320&q=85"));
    let poster = uris("Poster")
       .next()
       .map_or_default(|uri| format!("https:{uri}?w=320&h=480&q=80"));
@@ -669,6 +677,7 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       screenshots,
       banner,
       poster,
+      icon,
       logo: None,
       xbox_art: false,
       glance,
