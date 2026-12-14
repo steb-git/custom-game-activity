@@ -227,6 +227,17 @@ pub fn framed(
 /// middle of the last piece, lands on the right margin when the frame is 10px
 /// wider than the page.
 pub fn framed_split(panes: &[(Node, u32)], tall: u32, paint: Paint) -> Result<Node, String> {
+   framed_split_aligned(panes, tall, paint, Align::Center)
+}
+
+/// [`framed_split`] with its panes' content set along the frame's height by
+/// `align`: `Align::Start` keeps every pane's top level.
+pub fn framed_split_aligned(
+   panes: &[(Node, u32)],
+   tall: u32,
+   paint: Paint,
+   align: Align,
+) -> Result<Node, String> {
    let edge = |left: Piece, tee: Piece, right: Piece| -> Result<Node, String> {
       let line = row(Space::None)?;
       line.insert(&frame_piece(left, paint)?, None);
@@ -243,7 +254,14 @@ pub fn framed_split(panes: &[(Node, u32)], tall: u32, paint: Paint) -> Result<No
    };
    let frame = column(Space::None)?;
    frame.insert(&edge(TOP_LEFT_FLUSH, Piece::TeeDown, TOP_RIGHT)?, None);
-   let middle = row(Space::None)?;
+   let middle = node(
+      STATIC,
+      &Component::Row(Stack {
+         gap: Space::None,
+         align,
+         wrap: false,
+      }),
+   )?;
    middle.insert(&rule_of(Piece::DownFlush, tall * PIECE_PX, paint)?, None);
    for (content, width) in panes {
       let inner = aligned_column(Space::None, Align::Start)?;

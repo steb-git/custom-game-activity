@@ -278,8 +278,10 @@ pub const PANE_PAD: u32 = 12;
 pub const DETAILS_TEXT_PX: u32 = DETAILS_INFO_PANE * PIECE_PX - PANE_PAD - 16;
 /// The largest a game's wordmark logo is drawn, in pixels, keeping its
 /// shape.
-pub const LOGO_MAX_W: u32 = 420;
-pub const LOGO_MAX_H: u32 = 110;
+/// As wide as the info pane's text: its transparent margins are room around
+/// it.
+pub const LOGO_MAX_W: u32 = DETAILS_TEXT_PX;
+pub const LOGO_MAX_H: u32 = 160;
 
 /// How tall Sunbird draws its text and badges, in half pixels (a line is the
 /// font size plus 5px: body 13.5px, heading 17px, label 12px), and the 2px
@@ -580,12 +582,13 @@ mod tests {
 
    #[test]
    fn logos_keep_their_shape() {
-      // Elden Ring's 640x98: as wide as allowed, its shape kept.
-      assert_eq!(logo_size(640, 98), Some((420, 64)));
-      // Balatro's 640x256: held to the height.
-      assert_eq!(logo_size(640, 256), Some((275, 110)));
-      // Minecraft Dungeons II's 640x350.
-      assert_eq!(logo_size(640, 350), Some((201, 110)));
+      assert_eq!(LOGO_MAX_W, 432);
+      // Elden Ring's 640x98: as wide as the text.
+      assert_eq!(logo_size(640, 98), Some((432, 66)));
+      // Goose's 640x360 and Minecraft Dungeons II's 640x350: held to the
+      // height.
+      assert_eq!(logo_size(640, 360), Some((284, 160)));
+      assert_eq!(logo_size(640, 350), Some((292, 160)));
       // A small one isn't blown up.
       assert_eq!(logo_size(200, 50), Some((200, 50)));
       assert_eq!(logo_size(0, 10), None);

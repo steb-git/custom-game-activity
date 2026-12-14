@@ -1664,7 +1664,7 @@ fn info_frame(
    // Centred between the frame's left line (on the edge of the piece before
    // the pane) and the divider (half a piece past the pane).
    let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w + PIECE_PX / 2) / 2;
-   framed_split(
+   crate::ui::framed_split_aligned(
       &[
          (
             pane(&lowered(&poster, top)?, poster_pad)?,
@@ -1675,6 +1675,7 @@ fn info_frame(
       ],
       tall,
       Paint::Faint,
+      Align::Start,
    )
 }
 
