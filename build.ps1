@@ -56,4 +56,22 @@ try {
 }
 # Keep the lock file in step if cargo changed it.
 Copy-Item (Join-Path $pack "Cargo.lock") (Join-Path $root "Cargo.lock") -Force
-Write-Host "Built $(Join-Path $root 'dist\custom-game-activity.wasm')"
+
+# The plugin repository index Sunbird's Plugin Catalog reads when a user adds
+# the GitHub repo (steb-git/custom-game-activity): the latest release's
+# external.json. Upload it with the .wasm on every release; the sha256 must
+# match that .wasm, or Sunbird refuses the download.
+$wasm = Join-Path $root "dist\custom-game-activity.wasm"
+$index = @(
+  [ordered]@{
+    name        = "custom-game-activity"
+    description = "Show any game as your Playing status, with game search, console badges and custom titles"
+    platform    = "desktop"
+    format      = "wasm"
+    url         = "custom-game-activity.wasm"
+    sha256      = (Get-FileHash $wasm -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+)
+$json = ConvertTo-Json -InputObject $index -Depth 3
+[IO.File]::WriteAllText((Join-Path $root "dist\external.json"), $json + "`n")
+Write-Host "Built $wasm and dist\external.json"

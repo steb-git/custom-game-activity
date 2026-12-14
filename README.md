@@ -77,15 +77,15 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 - 👀 **See it before everyone else does**
 
-  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance, including **Activity Art**: whether your activity is showing the game's **Box art** or Discord's **Game icon** (and why, if the box art couldn't be used). And every time you pick a game or change the badge, a **Game status set · *game name*** notification pops up with the game's picture.
+  The top of the menu shows your activity card the way your friends will see it, with *"Playing on XBOX"*, the game's art, its name and a ticking timer. Beside it, **Status Details** sums everything up at a glance, including **Activity Art**: whether your activity is showing the game's **Box art** or Discord's **Game icon** (and why, if the box art couldn't be used). And every time you pick a game or change the badge, an **Applying… · *game name*** notification pops up, followed by **Game status set** with the game's picture and a quick rundown (custom title, activity art, which game wins) once it's on your profile. In between, the card's timer and the **Status** row say **Applying…**.
 
   <!-- 📸 SCREENSHOT 4 · The Live Activity card + Status Details.
        Show: the top frame of the menu only, with a console badge picked so Activity Art reads "Box art"
        and the card shows the box art. Crop to the frame and its two titles, plus the
        "Show my custom game" switch and the "Activity art: Game icon | Box art" switch below it. -->
 
-  <!-- 📸 SCREENSHOT 5 · The "Game status set" notification.
-       Show: the banner that pops up after picking a game (thumbnail + "Game status set · <name>").
+  <!-- 📸 SCREENSHOT 5 · The "Applying…" / "Game status set" notifications.
+       Show: the banners that pop up after picking a game ("Applying… · <name>", then "Game status set · <name>" with thumbnail + rundown).
        Crop to the banner. -->
 
 - 🔍 **Find any game in seconds**
@@ -147,9 +147,16 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 ## How to use it
 
 ### 1. **Have it installed**
+   **From the Plugin Catalog (recommended: you get updates; Windows, macOS and Linux)**
+   - Open **Sunbird Settings**, go to **Plugin Catalog** and click <kbd>+ Repository</kbd>.
+   - Type `steb-git/custom-game-activity` and add it.
+   - Find **custom-game-activity** in the catalog and click **Install**. New versions then come through Sunbird's updates, like any other plugin.
+
+   **Or from a file**
    - Download `custom-game-activity.wasm` from the [Releases](https://github.com/steb-git/custom-game-activity/releases) page.
-   - Open **Sunbird Settings**, go to **Plugins**, click <kbd>+File</kbd> and pick the file you downloaded.
-   - Make sure **Show my custom game** is switched on in the plugin's settings.
+   - Open **Sunbird Settings**, go to **Plugins**, click <kbd>+File</kbd> and pick the file you downloaded. A plugin added this way doesn't update by itself; reinstall it from the Plugin Catalog to get updates.
+
+   Then make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
 > Sunbird will ask you to allow four permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
 
@@ -164,7 +171,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 ### 2. **Pick your game**
    - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
    - Start typing a game's name and click one of the suggestions that appear. Pressing **Search** or <kbd>Enter</kbd> works too.
-   - A **Game status set** notification shows the game it picked, with its picture.
+   - An **Applying…** notification shows the game it picked. A **Game status set** one, with the game's picture, follows once it's on your profile.
 > [!TIP]
 >  Not the one you wanted? Press **Search** again to cycle through the other matches.
    - Played it before? Press **Load** on it under **Recents**.
@@ -186,7 +193,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 >
 > Due to technical limitations, Discord only updates your activity when your status changes. So the plugin switches your status for a moment and back, which makes Discord send your new game right away. While it does, it keeps your usual status in what goes out, so friends see only the new game.
 >
-> If a change ever doesn't show (a **Change not shown yet** notification will tell you), do it by hand: tap your profile info and set your status to **Idle** once, then switch back. You're set to Invisible? Then there's nothing to show: friends don't see an invisible user's game.
+> If a switch fails, the plugin tries again by itself (three tries; when Discord says it's too busy, error 429, it waits as long as Discord asks). If none work, a **Change not shown yet** notification tells you, and you can do it by hand (your next change still tries by itself): tap your profile info and set your status to **Idle** once, then switch back. You're set to Invisible? Then there's nothing to show: friends don't see an invisible user's game.
 
 ---
 
@@ -240,8 +247,13 @@ Then run:
 The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+File</kbd>.
 
 ---
+## Credits
+- **@viniwalkersp** on Discord, for the idea behind applying changes automatically (switching your status for a moment instead of asking you to set Idle).
+
+---
+
 ## Privacy notice
-No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. It only changes what others see on your profile and never installs, launches or runs the game.
+No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. To show a change, the plugin reads which status you picked in your Discord settings and switches it for a moment and back; no other setting is read or changed. It only changes what others see on your profile and never installs, launches or runs the game.
 
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.

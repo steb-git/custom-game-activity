@@ -16,7 +16,10 @@ use exports::sunbird::plugin::{
    ui_handler::Event,
 };
 use sunbird::plugin::{
-   discord::get as api_get,
+   discord::{
+      RequestError,
+      get as api_get,
+   },
    discord_write::{
       Write as ApiWrite,
       WriteMethod,
@@ -85,21 +88,18 @@ use sunbird::plugin::{
 // ---------------------------------------------------------------------------
 
 const PAGE_TITLE: &str = "Custom Game Activity";
-const APPLY_REMINDER: &str = "It shows on your profile in a moment.";
 /// The manual way, for when the automatic status switch can't be done.
 const MANUAL_APPLY: &str = "Set your status to Idle once to show it.";
 const BAD_ID: &str = "That doesn't look like a Game ID. It should be 17 to 20 digits.";
 
-const APPLY_TEXT: &str = "Changes show on your profile by themselves: the plugin switches your \
-                          status for a moment and back, and friends keep seeing your usual one. \
-                          If a change doesn't show, set your status to Idle once, then switch \
-                          back.";
 const ABOUT_TEXT: &str =
    "Show any game as your Playing status, with game search, console badges and custom titles.";
 const REPO: &str = "github.com/steb-git/custom-game-activity";
-const SUPPORT_TEXT: &str = "Works on Windows, macOS & Linux. Not on Android or iOS yet: Sunbird's \
-                            mobile app doesn't have the hook this plugin needs. Tested on Discord \
-                            v2.0.1000825; on other versions the account bar button may not show.";
+/// Where the plugin works, one short line each (a long one runs off the page).
+const SUPPORT_LINES: [&str; 2] = [
+   "Works on Windows, macOS & Linux. Not on Android or iOS yet.",
+   "Tested on Sunbird v0.8.2 and Discord v2.0.1000825.",
+];
 
 /// `(value, label)`; the value is what Discord's `platform` field takes.
 const PLATFORMS: [(&str, &str); 10] = [
@@ -156,6 +156,12 @@ fn badge_line(platform: &str) -> String {
 
 /// Discord's green for the elapsed time.
 const GREEN: u32 = 0x23_A5_5A;
+/// Discord's warning yellow: a change on its way to the profile.
+const YELLOW: u32 = 0x00F0_B232;
+/// Discord's danger red: a change that couldn't be shown.
+const RED: u32 = 0x00F2_3F43;
+/// Discord's muted grey: turned off.
+const GREY: u32 = 0x80_84_8E;
 
 /// Sizes, in pixels.
 const CARD_ART: u32 = 72;
@@ -636,10 +642,6 @@ struct Page {
    recent:         Vec<Node>,
    platform_area:  Node,
    platform_grid:  Option<Node>,
-   /// The yellow "Note" box, redrawn once when its yellow becomes drawable.
-   note_area:      Node,
-   note:           Option<Node>,
-   note_filed:     bool,
    /// What the text boxes hold, kept from their `input` events.
    query:          String,
    manual:         String,
@@ -695,8 +697,13 @@ struct State {
    /// Bumped by each apply request; only the newest one runs.
    apply_gen:     u64,
    applying:      bool,
-   /// The automatic switch didn't work this session: changes need Idle.
-   manual_apply:  bool,
+   /// An "Applying…" banner is waiting for its "applied" one.
+   announce:      bool,
+   /// Why the last change couldn't be shown, in a few words, until the next
+   /// try.
+   apply_error:   Option<Failure>,
+   /// When the last status switch ended.
+   last_switch:   u64,
    /// The account bar button, kept so it stays.
    account:       Option<(Node, Mounted)>,
    /// The status its tooltip shows.
@@ -936,19 +943,82 @@ fn shown_name(game: &Game, title: &str) -> String {
       .map_or_else(|| format!("Application ID {}", game.id), str::to_owned)
 }
 
-/// "Game status set · <name>": the game's thumbnail on the left, then its
-/// badge line and how to apply, roughly as it will look on the profile.
+/// The first of two banners: "Applying… · <name>" and its badge line, no
+/// picture yet. `apply_now` follows it with "Game status set" (with the
+/// game's thumbnail) once it shows.
 fn show_preview(game: &Game, detail: &str, platform: &str, title: &str) {
    let mut badge = badge_line(platform);
    if !detail.is_empty() {
       badge.push_str("  •  ");
       badge.push_str(detail);
    }
+   with(|state| state.announce = true);
    banner(
-      &format!("Game status set · {}", shown_name(game, title)),
-      &format!("{badge}\n{}", apply_reminder()),
-      game.icon_url().as_deref(),
+      &format!("Applying… · {}", shown_name(game, title)),
+      &format!("{badge}\nShowing it on your profile…"),
+      None,
    );
+}
+
+/// The basics of what's showing, for the "Game status set" banner: the
+/// title, the activity's picture and which game wins, as Status Details
+/// words them.
+fn status_summary(state: &State) -> String {
+   status_lines(state)
+      .into_iter()
+      .filter(|(_, label, ..)| matches!(*label, "Title" | "Activity Art" | "Status Priority"))
+      .map(|(_, label, value, _)| {
+         if label == "Title" && value != "Official name" {
+            format!("Custom title {value}")
+         } else {
+            value
+         }
+      })
+      .collect::<Vec<_>>()
+      .join("  •  ")
+}
+
+/// The second banner, once a change shows (or a turned-off game is gone).
+fn announce_applied() {
+   let Some(shown) = with(|state| {
+      if !std::mem::take(&mut state.announce) {
+         return None;
+      }
+      Some(
+         state
+            .config
+            .enabled
+            .then(|| state.active_game().map(|game| state.known(&game)))
+            .flatten()
+            .map(|game| {
+               (
+                  game,
+                  state.config.platform.clone(),
+                  state.config.title.clone(),
+                  status_summary(state),
+               )
+            }),
+      )
+   })
+   .flatten() else {
+      return;
+   };
+   match shown {
+      Some((game, platform, title, summary)) => {
+         banner(
+            &format!("Game status set · {}", shown_name(&game, &title)),
+            &format!("{}\n{summary}", badge_line(&platform)),
+            game.icon_url().as_deref(),
+         );
+      },
+      None => {
+         banner(
+            "Custom game off",
+            "Service off. Detected games take priority now.",
+            None,
+         );
+      },
+   }
 }
 
 /// Previews the game that will be shown, if there is one, with the current
@@ -1400,7 +1470,7 @@ async fn fetch_box_art() {
             write(
                Level::Warn,
                &format!("custom-game-activity: box art: {err}"),
-            )
+            );
          },
       }
       if let Some(tried) = state.art_tries.get_mut(&game.id) {
@@ -1550,6 +1620,9 @@ fn rewrite(d: &str) -> Option<String> {
 // Discord answers each switch with an update. While that runs, the updates
 // keep the status friends saw before (`keep_status`), so all they see change
 // is the game.
+//
+// Thanks to @viniwalkersp (on Discord) for the idea of switching the status
+// for the user instead of asking them to set Idle.
 
 /// The account's `PreloadedUserSettings`.
 const SETTINGS_PATH: &str = "/users/@me/settings-proto/1";
@@ -1557,15 +1630,18 @@ const SETTINGS_PATH: &str = "/users/@me/settings-proto/1";
 const APPLY_PAUSE_MS: u32 = 700;
 /// How long Discord gets to send its update after a status switch.
 const SWITCH_WAIT_MS: u64 = 4000;
-
-/// How to make a change show: by itself, or with the user's Idle once.
-fn apply_reminder() -> &'static str {
-   if with(|state| state.manual_apply).unwrap_or(false) {
-      MANUAL_APPLY
-   } else {
-      APPLY_REMINDER
-   }
-}
+/// The waits before trying a failed switch again: three tries in all.
+const RETRY_MS: [u32; 2] = [2000, 5000];
+/// The waits before trying the switch back again, unless Discord asks for
+/// longer.
+const RESTORE_RETRY_MS: [u32; 5] = [1000, 3000, 5000, 10_000, 20_000];
+/// The longest wait Discord's rate limit gets before a try is given up.
+const MAX_WAIT_MS: u32 = 60_000;
+/// The least time between two status switches.
+const SWITCH_GAP_MS: u64 = 3000;
+/// The most switches one apply makes: changes made while one runs get the
+/// next, and failed tries count too.
+const MAX_ROUNDS: usize = 6;
 
 /// `d` with the status, `since` and `afk` of the update `hold`.
 fn keep_status(d: &str, hold: &str) -> Option<String> {
@@ -1597,11 +1673,16 @@ fn out_of_date() -> bool {
       return with(|state| state.config.enabled && state.config.active_id().is_some())
          .unwrap_or(false);
    }
+   // ewrite notes played games and starts the timer of a newly picked
+   // one, as the next real update will; both are idempotent.
    let next = rewrite(&client_d).unwrap_or(client_d);
    with(|state| activities(&next) != activities(&state.sent)).unwrap_or(false)
 }
 
-/// Shows the latest changes on the profile, once they stop coming.
+/// Shows the latest changes on the profile, once they stop coming. A switch
+/// that fails is tried again after [`RETRY_MS`], or after as long as Discord
+/// asks when it rate limits (429); if every try fails, the user is told how
+/// to do it by hand, and the next change tries again.
 async fn apply_now() {
    let Some(generation) = with(|state| {
       state.apply_gen += 1;
@@ -1611,21 +1692,159 @@ async fn apply_now() {
    };
    sleep(APPLY_PAUSE_MS).await;
    let go = with(|state| {
-      let go = state.apply_gen == generation && !state.applying && !state.manual_apply;
-      state.applying |= go;
+      let go = state.apply_gen == generation && !state.applying;
+      if go {
+         state.applying = true;
+         state.apply_error = None;
+      }
       go
    })
    .unwrap_or(false);
    if !go {
       return;
    }
+   refresh_page();
+   let mut failures = 0;
    // Changes made while a switch runs are caught by the next round.
-   for _ in 0..3 {
-      if !out_of_date() || !switch_status().await {
+   for _ in 0..MAX_ROUNDS {
+      if !out_of_date() {
          break;
+      }
+      match switch_status().await {
+         Switch::Done => failures = 0,
+         Switch::Skipped => break,
+         Switch::Stuck(status, failure) => {
+            with(|state| {
+               state.announce = false;
+               state.apply_error = Some(failure);
+            });
+            banner(
+               "Status not switched back",
+               &format!(
+                  "Couldn't switch your status back to {}. Please set it again.",
+                  status_name(&status)
+               ),
+               None,
+            );
+            break;
+         },
+         Switch::Failed(failure, asked) => {
+            write(
+               Level::Warn,
+               &format!(
+                  "custom-game-activity: apply try {} failed: {}",
+                  failures + 1,
+                  failure.reason
+               ),
+            );
+            let wait = RETRY_MS
+               .get(failures)
+               .map(|&wait| asked.map_or(wait, |asked| wait.max(asked + 500)))
+               .filter(|&wait| wait <= MAX_WAIT_MS);
+            let Some(wait) = wait else {
+               with(|state| {
+                  state.announce = false;
+                  state.apply_error = Some(failure);
+               });
+               banner(
+                  "Change not shown yet",
+                  &format!("{MANUAL_APPLY} The next change tries again by itself."),
+                  None,
+               );
+               break;
+            };
+            failures += 1;
+            sleep(wait).await;
+         },
       }
    }
    with(|state| state.applying = false);
+   announce_applied();
+   refresh_page();
+}
+
+/// Why a change couldn't be shown: a code short enough for the Status
+/// Details row ("HTTP 429", "No network", "No reply"), and a few words for the
+/// card's timer line and the log.
+#[derive(Clone)]
+struct Failure {
+   code:   String,
+   reason: String,
+}
+
+/// A Discord request that failed: its short code (for the Status Details
+/// row), what that means (for the card), and how long Discord asked to wait
+/// before the next one (429).
+struct ApiError {
+   code: String,
+   why:  &'static str,
+   wait: Option<u32>,
+}
+
+impl ApiError {
+   /// From an answer with an error status.
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "clamped to 0..=MAX_WAIT_MS first"
+   )]
+   fn answer(status: u16, body: &str) -> Self {
+      let why = match status {
+         401 => "not signed in",
+         403 => "not allowed",
+         404 => "settings not found",
+         429 => "rate limited, try again later",
+         500.. => "Discord's servers had a problem",
+         _ => "Discord refused the request",
+      };
+      // `retry_after` is in seconds, with a fraction.
+      let wait = (status == 429).then(|| {
+         let seconds = Value::parse(body)
+            .and_then(|body| body.get("retry_after"))
+            .and_then(|value| value.number())
+            .unwrap_or(5.0);
+         (seconds * 1000.0).clamp(0.0, f64::from(MAX_WAIT_MS)).ceil() as u32
+      });
+      Self {
+         code: format!("HTTP {status}"),
+         why,
+         wait,
+      }
+   }
+
+   /// From a request that got no answer.
+   fn unsent(err: RequestError) -> Self {
+      let (code, why) = match err {
+         RequestError::NoSessionYet => ("No session", "Discord isn't connected yet"),
+         RequestError::BadPath => ("Bad path", "the plugin asked for a wrong address"),
+         RequestError::Network => ("No network", "couldn't reach Discord"),
+      };
+      Self {
+         code: code.to_owned(),
+         why,
+         wait: None,
+      }
+   }
+
+   /// While doing `what`, like "switching status".
+   fn failure(&self, what: &str) -> Failure {
+      Failure {
+         code:   self.code.clone(),
+         reason: format!("{what}: {} ({})", self.why, self.code),
+      }
+   }
+}
+
+/// How a status switch went.
+enum Switch {
+   Done,
+   /// Nothing to do: the user is invisible (nobody sees their activities,
+   /// and going visible sends an update anyway).
+   Skipped,
+   /// Worth trying again, after how long Discord asked, if it did.
+   Failed(Failure, Option<u32>),
+   /// The status couldn't be switched back to this one.
+   Stuck(String, Failure),
 }
 
 /// Waits until the client has sent more than `seen` presence updates.
@@ -1641,19 +1860,25 @@ async fn update_after(seen: u64) -> bool {
 }
 
 /// Switches the status for a moment and back, so Discord sends a fresh
-/// presence update. Returns whether that worked.
-async fn switch_status() -> bool {
+/// presence update. Switches are kept [`SWITCH_GAP_MS`] apart, so a burst
+/// of changes doesn't run into Discord's rate limit.
+async fn switch_status() -> Switch {
+   let since = now().saturating_sub(with(|state| state.last_switch).unwrap_or(0));
+   if let Some(left) = SWITCH_GAP_MS
+      .checked_sub(since)
+      .and_then(|left| u32::try_from(left).ok())
+   {
+      sleep(left).await;
+   }
    let chosen = match chosen_status().await {
       Ok(status) => status,
-      Err(err) => return give_up(&format!("couldn't read the status: {err}"), None),
+      Err(err) => return Switch::Failed(err.failure("reading your status"), err.wait),
    };
-   // Nobody sees an invisible user's activities, and going visible sends
-   // an update anyway.
    if chosen == "invisible" {
-      return false;
+      return Switch::Skipped;
    }
    let Some((mut hold, seen)) = with(|state| (state.client_d.clone(), state.frames)) else {
-      return false;
+      return Switch::Skipped;
    };
    if hold.is_empty() {
       hold = format!(r#"{{"status":{},"since":0,"afk":false}}"#, quote(&chosen));
@@ -1668,71 +1893,59 @@ async fn switch_status() -> bool {
       .into_iter()
       .find(|status| *status != chosen && *status != shown)
    else {
-      return false;
+      return Switch::Skipped;
    };
 
    with(|state| state.hold = Some(hold));
    if let Err(err) = set_status(temp).await {
-      with(|state| state.hold = None);
-      return give_up(&format!("couldn't switch the status: {err}"), None);
+      with(|state| {
+         state.hold = None;
+         state.last_switch = now();
+      });
+      return Switch::Failed(err.failure("switching status"), err.wait);
    }
    let answered = update_after(seen).await;
    let seen = with(|state| state.frames).unwrap_or(0);
+   // Switching back matters most: keep at it, as long as Discord asks
+   // between tries when it rate limits.
    let mut restored = set_status(&chosen).await;
-   if restored.is_err() {
-      sleep(1000).await;
+   for wait in RESTORE_RETRY_MS {
+      let Err(err) = &restored else {
+         break;
+      };
+      sleep(err.wait.map_or(wait, |asked| asked + 500)).await;
       restored = set_status(&chosen).await;
    }
    if restored.is_ok() {
       update_after(seen).await;
    }
-   with(|state| state.hold = None);
+   with(|state| {
+      state.hold = None;
+      state.last_switch = now();
+   });
 
    if let Err(err) = restored {
-      return give_up(
-         &format!("couldn't switch the status back: {err}"),
-         Some(&chosen),
+      let failure = err.failure("switching back");
+      write(
+         Level::Warn,
+         &format!("custom-game-activity: {}", failure.reason),
       );
+      return Switch::Stuck(chosen, failure);
    }
    if !answered {
-      return give_up("Discord sent no presence update after the switch", None);
+      return Switch::Failed(
+         Failure {
+            code:   "No reply".to_owned(),
+            reason: "switching status: Discord sent no update (No reply)".to_owned(),
+         },
+         None,
+      );
    }
    write(
       Level::Info,
       &format!("custom-game-activity: applied ({chosen} → {temp} → {chosen})"),
    );
-   true
-}
-
-/// Stops switching the status for this session and says what to do instead.
-/// Returns `false`, for `switch_status`.
-fn give_up(reason: &str, stuck: Option<&str>) -> bool {
-   write(
-      Level::Warn,
-      &format!("custom-game-activity: automatic apply off: {reason}"),
-   );
-   with(|state| state.manual_apply = true);
-   refresh_page();
-   match stuck {
-      Some(status) => {
-         banner(
-            "Status not switched back",
-            &format!(
-               "Couldn't switch your status back to {}. Please set it again.",
-               status_name(status)
-            ),
-            None,
-         );
-      },
-      None => {
-         banner(
-            "Change not shown yet",
-            &format!("Couldn't show it by itself. {MANUAL_APPLY}"),
-            None,
-         );
-      },
-   }
-   false
+   Switch::Done
 }
 
 fn status_name(status: &str) -> &str {
@@ -1745,18 +1958,24 @@ fn status_name(status: &str) -> &str {
 }
 
 /// The status picked in Discord (online, idle, dnd or invisible).
-async fn chosen_status() -> Result<String, String> {
+async fn chosen_status() -> Result<String, ApiError> {
    let response = api_get(SETTINGS_PATH.to_owned())
       .await
-      .map_err(|err| format!("{err:?}"))?;
+      .map_err(ApiError::unsent)?;
    if response.status >= 400 {
-      return Err(format!("HTTP {}", response.status));
+      return Err(ApiError::answer(response.status, &response.body));
    }
    let proto = Value::parse(&response.body)
       .and_then(|body| body.get("settings"))
       .and_then(|settings| settings.text())
       .and_then(|text| from_base64(&text))
-      .ok_or("unreadable settings")?;
+      .ok_or_else(|| {
+         ApiError {
+            code: "Bad settings".to_owned(),
+            why:  "couldn't read your settings",
+            wait: None,
+         }
+      })?;
    // status (11) → status (1) → value (1); left out, it's online.
    Ok(proto_bytes(&proto, 11)
       .and_then(|status| proto_bytes(status, 1))
@@ -1769,7 +1988,7 @@ async fn chosen_status() -> Result<String, String> {
 
 /// Sets the status in the account's settings, which every Discord the
 /// account is signed in to follows.
-async fn set_status(status: &str) -> Result<(), String> {
+async fn set_status(status: &str) -> Result<(), ApiError> {
    let wrap = |number: u8, inner: &[u8]| {
       let mut out = vec![(number << 3) | 2, u8::try_from(inner.len()).unwrap_or(0)];
       out.extend_from_slice(inner);
@@ -1782,9 +2001,9 @@ async fn set_status(status: &str) -> Result<(), String> {
       body:   Some(format!(r#"{{"settings":{}}}"#, quote(&to_base64(&proto)))),
    })
    .await
-   .map_err(|err| format!("{err:?}"))?;
+   .map_err(ApiError::unsent)?;
    if response.status >= 400 {
-      return Err(format!("HTTP {}", response.status));
+      return Err(ApiError::answer(response.status, &response.body));
    }
    Ok(())
 }
@@ -2174,45 +2393,7 @@ fn result_name(name: &str) -> String {
 }
 
 /// `content` in a rounded box as wide as the page, like a search bar's
-/// dropdown: `rows` rows of results under a label, or one line if `rows` is 0
-/// (a note).
-/// The note callout's yellow: Discord's own warning yellow.
-const NOTE_YELLOW: u32 = 0x00F0_B232;
-
-/// An icon in its own colours: drawn as an icon until `filed` (grey for a
-/// moment, which files its SVG), then as a picture of the filed SVG. See
-/// [`Paint::Accent`].
-fn painted(svg: &str, filed: bool) -> Result<Node, String> {
-   if filed {
-      picture(filed_path(svg), 20, 20)
-   } else {
-      node(STATIC, &Component::Icon(Icon::Svg(svg.to_owned())))
-   }
-}
-
-/// "ⓘ Note" and how to apply a change, in a yellow rounded box as wide as
-/// the page, like a README's note callout. Yellow once `filed`.
-fn apply_note(filed: bool) -> Result<Node, String> {
-   let info = format!(
-      r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#{NOTE_YELLOW:06X}" fill-rule="evenodd" d="{INFO}"/></svg>"##
-   );
-   let heading = row(Space::Xs)?;
-   heading.insert(&painted(&info, filed)?, None);
-   heading.insert(&colored("Note", TextStyle::Body, Some(NOTE_YELLOW))?, None);
-   let content = column(Space::Xs)?;
-   content.insert(&heading, None);
-   content.insert(&text(APPLY_TEXT, TextStyle::Body)?, None);
-   // A snug, even margin: the frame's middle row centres its content, so
-   // 20 + 4 + 19 = 43px in 3 pieces (60px) of side leaves about 18px to the
-   // lines (10px into the edge pieces) above and below, and no extra pad
-   // leaves 20px (the side piece) on the left. No spacer on top: it pushed
-   // the text low.
-   framed_split(&[(pane(&content, 0)?, RESULTS_PANE)], 3, Paint::Accent {
-      color: NOTE_YELLOW,
-      filed,
-   })
-}
-
+/// dropdown: `rows` rows of results under a label, or one line if `rows` is 0.
 fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
    let art = PREDICTION_ART;
    // Label line, its gap, then the rows and the gaps between them.
@@ -2295,13 +2476,18 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
       // turned off before it was looked up.
       None | Some(None) => "Game icon",
    };
+   let (status, color) = if state.applying || state.announce {
+      ("Applying…".to_owned(), YELLOW)
+   } else if let Some(failure) = &state.apply_error {
+      // Just the code: the value column is narrow. The card says why.
+      (failure.code.clone(), RED)
+   } else if config.enabled {
+      ("On".to_owned(), GREEN)
+   } else {
+      ("Off".to_owned(), GREY)
+   };
    vec![
-      (
-         icon(POWER),
-         "Status",
-         if config.enabled { "On" } else { "Off" }.to_owned(),
-         Some(if config.enabled { GREEN } else { 0x80_84_8E }),
-      ),
+      (icon(POWER), "Status", status, Some(color)),
       (icon(SEARCH), "Source", source.to_owned(), None),
       (
          shrink(platform_icon(&config.platform)),
@@ -2530,8 +2716,10 @@ struct CardView {
    since:    Option<u64>,
    /// The store box art the activity shows with this badge, if found.
    box_art:  Option<String>,
-   /// Changes need the user's Idle (see [`State::manual_apply`]).
-   manual:   bool,
+   /// A change is on its way to the profile.
+   applying: bool,
+   /// Why the last change couldn't be shown (see [`State::apply_error`]).
+   failed:   Option<String>,
 }
 
 impl CardView {
@@ -2548,20 +2736,43 @@ impl CardView {
          title: state.config.title.clone(),
          since,
          box_art: state.box_art().map(|art| art.url.clone()),
-         manual: state.manual_apply,
+         applying: state.applying || state.announce,
+         failed: state
+            .apply_error
+            .as_ref()
+            .map(|failure| failure.reason.clone()),
       }
    }
 
-   /// The green line: the elapsed time, or how it starts showing.
+   /// The timer line's colour: yellow while applying, red after a failed
+   /// change, else green.
+   const fn time_color(&self) -> u32 {
+      if self.applying {
+         YELLOW
+      } else if self.failed.is_some() {
+         RED
+      } else if !self.enabled {
+         GREY
+      } else {
+         GREEN
+      }
+   }
+
+   /// The timer line: "Applying…" while a change goes out, "Failed: <why>"
+   /// after one that couldn't be shown, "Off" while turned off, else the
+   /// elapsed time (or how it starts showing).
    fn time(&self) -> String {
+      if self.applying {
+         return "Applying…".to_owned();
+      }
+      if let Some(reason) = &self.failed {
+         return format!("Failed: {reason}");
+      }
+      if !self.enabled {
+         return "Off".to_owned();
+      }
       self.since.map_or_else(
-         || {
-            if self.manual {
-               MANUAL_APPLY.trim_end_matches('.').to_owned()
-            } else {
-               "Showing in a moment".to_owned()
-            }
-         },
+         || "Showing in a moment".to_owned(),
          |since| elapsed(now().saturating_sub(since)),
       )
    }
@@ -2612,7 +2823,7 @@ impl CardView {
       );
       let clock = row(Space::Xs)?;
       clock.insert(&glyph(GAMEPAD)?, None);
-      let timer = colored(&self.time(), TextStyle::Body, Some(GREEN))?;
+      let timer = colored(&self.time(), TextStyle::Body, Some(self.time_color()))?;
       clock.insert(&timer, None);
       info.insert(&clock, None);
       if !self.title.trim().is_empty() && !game.name.is_empty() {
@@ -2710,12 +2921,16 @@ fn title_section(title: &str) -> Result<Node, String> {
    Ok(block)
 }
 
-/// Where the plugin works, under the note.
-fn support_line() -> Result<Node, String> {
-   let line = row(Space::Sm)?;
-   line.insert(&glyph(MONITOR)?, None);
-   line.insert(&text(SUPPORT_TEXT, TextStyle::Muted)?, None);
-   Ok(line)
+/// Where the plugin works and what it was tested on, at the page's foot.
+fn support_lines() -> Result<Node, String> {
+   let lines = column(Space::Xs)?;
+   for (path, line) in [MONITOR, INFO].into_iter().zip(SUPPORT_LINES) {
+      let row = row(Space::Sm)?;
+      row.insert(&glyph(path)?, None);
+      row.insert(&text(line, TextStyle::Muted)?, None);
+      lines.insert(&row, None);
+   }
+   Ok(lines)
 }
 
 /// About, as the JS plugin's header and notices gave it.
@@ -2832,16 +3047,10 @@ fn open(generation: u64) -> Result<(), String> {
    root.insert(&block, None);
    root.insert(&node(STATIC, &Component::Divider)?, None);
 
-   // How to apply (as a yellow note), and where it works
-   let footer = column(Space::Md)?;
-   let note_area = column(Space::None)?;
-   let note = apply_note(filed)?;
-   note_area.insert(&note, None);
-   footer.insert(&note_area, None);
-   footer.insert(&support_line()?, None);
-   root.insert(&footer, None);
-   root.insert(&node(STATIC, &Component::Divider)?, None);
+   // About, then where it works at the very foot
    root.insert(&about_section()?, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+   root.insert(&support_lines()?, None);
 
    let mounted = open_page(PAGE_TITLE, &root).map_err(|err| err.name().to_owned())?;
    with(|state| {
@@ -2865,9 +3074,6 @@ fn open(generation: u64) -> Result<(), String> {
          recent: vec![],
          platform_area,
          platform_grid: Some(grid),
-         note_area,
-         note: Some(note),
-         note_filed: filed,
          query: String::new(),
          manual,
          typed_at: 0,
@@ -2935,14 +3141,6 @@ fn refresh_page() {
       }
       if let Ok(fresh) = platform_grid(&platform, filed) {
          swap_child(&page.platform_area, &mut page.platform_grid, fresh);
-      }
-      // The note never changes otherwise, so it's only redrawn to turn yellow.
-      if filed
-         && !page.note_filed
-         && let Ok(fresh) = apply_note(true)
-      {
-         swap_child(&page.note_area, &mut page.note, fresh);
-         page.note_filed = true;
       }
 
       for old in page.recent.drain(..) {
@@ -3567,7 +3765,7 @@ async fn search() {
             "No matches",
             &format!("No games found matching '{raw}'."),
             None,
-         )
+         );
       },
    }
 }
@@ -3714,18 +3912,15 @@ fn set_enabled(on: bool) {
       // starts over instead of counting the time it was off.
       if !on {
          state.started = (String::new(), 0);
+         state.announce = true;
       }
    });
    save(ENABLED_KEY, if on { "true" } else { "false" });
    refresh_page();
    if !on {
       banner(
-         "Custom game off",
-         if with(|state| state.manual_apply).unwrap_or(false) {
-            "Custom game turned off. Set your status to Idle once to clear it."
-         } else {
-            "Custom game turned off. It clears from your profile in a moment."
-         },
+         "Applying…",
+         "Shutting down the custom game activity service…",
          None,
       );
    } else if !preview_active("Turned on") {
@@ -3778,11 +3973,11 @@ async fn show_page() {
             .page
             .as_ref()
             .filter(|page| page.generation == generation)?;
-         if let (Some(timer), Some(_)) = (&page.timer, view.since) {
+         if let Some(timer) = &page.timer {
             let _ = timer.update(&Component::Text(Text {
                value: view.time(),
                style: TextStyle::Body,
-               color: Some(GREEN),
+               color: Some(view.time_color()),
             }));
          }
          Some(())
@@ -3936,7 +4131,9 @@ impl Plugin for CustomGameActivity {
          hold: None,
          apply_gen: 0,
          applying: false,
-         manual_apply: false,
+         announce: false,
+         apply_error: None,
+         last_switch: 0,
          account: account_button(PAGE_TITLE),
          account_shown: PAGE_TITLE.to_owned(),
       }));
