@@ -20,6 +20,7 @@ use crate::{
    layout::RECENTS,
    platform::{
       PLATFORMS,
+      box_art_by_default,
       shows_box_art,
    },
    search::SearchKey,
@@ -107,19 +108,24 @@ impl Config {
       if !valid_id(&searched.id) {
          searched = Game::default();
       }
+      let platform: String = read(PLATFORM_KEY)
+         .and_then(|v| v.text())
+         .filter(|platform| PLATFORMS.iter().any(|(value, _)| value == platform))
+         .unwrap_or_default();
+      // Never switched: what suits the badge.
+      let box_art = read_text(ACTIVITY_ART_KEY)
+         .map_or_else(|| box_art_by_default(&platform), |art| art != ACTIVITY_ICON);
       Self {
          enabled: read(ENABLED_KEY).and_then(|v| v.boolean()).unwrap_or(true),
          searched,
          manual: read(MANUAL_KEY).and_then(|v| v.text()).unwrap_or_default(),
-         platform: read(PLATFORM_KEY)
-            .and_then(|v| v.text())
-            .filter(|platform| PLATFORMS.iter().any(|(value, _)| value == platform))
-            .unwrap_or_default(),
+         platform,
+
          title: read(TITLE_KEY).and_then(|v| v.text()).unwrap_or_default(),
          real_first: read(REAL_FIRST_KEY)
             .and_then(|v| v.boolean())
             .unwrap_or(false),
-         box_art: read_text(ACTIVITY_ART_KEY).as_deref() != Some(ACTIVITY_ICON),
+         box_art,
       }
    }
 

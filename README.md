@@ -103,9 +103,9 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="446" height="186" alt="image" src="https://github.com/user-attachments/assets/0c8a3418-24d7-4cbc-a5ee-84b36f81b3fb" />
 
-  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick gets a bright outline. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). 
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick gets a bright outline. With the PS5 and PS4 badges, your activity shows the game's store box art, just like a real PlayStation activity, instead of Discord's small app icon (for games sold on the Xbox Store). Other badges start on the game's icon.
   
-  Prefer the icon? Flip **Activity art**, just below the preview and **Show my custom game**, from **Box art** to **Game icon**.
+  Want the other one? Flip **Activity art**, just below the preview and **Show my custom game**, between **Box art** and **Game icon**. Box art works with any badge except None and Desktop. Picking a new badge sets it back to what suits that badge.
 
 <img width="931" height="177" alt="image" src="https://github.com/user-attachments/assets/caf86bd8-ae87-4699-b2ea-bfa7e396abeb" />
 
@@ -159,7 +159,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ### 3. **Make it yours (optional)**
    - Click a console under **Platform badge** to show a badge.
-   - Below the preview, under **Show my custom game**, **Activity art** picks what your activity shows with a console badge: the game's **Box art** (default) or its **Game icon**.
+   - Below the preview, under **Show my custom game**, **Activity art** picks what your activity shows with a console badge: the game's **Box art** (where PS5 and PS4 start) or its **Game icon** (where the other badges start).
    - Type something under **Custom title** if you want a different name to show, then press **Apply**. Leave it empty to go back to the official name.
 
 ### 4. **That's it!**

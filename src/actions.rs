@@ -41,7 +41,10 @@ use crate::{
       refresh_page,
       results_block,
    },
-   platform::PLATFORMS,
+   platform::{
+      PLATFORMS,
+      box_art_by_default,
+   },
    search::{
       MIN_QUERY_CHARS,
       matches_for,
@@ -144,6 +147,12 @@ fn forget(base: u32, at: usize) {
 /// it's needed; then the change is applied like any other.
 fn set_activity_art(box_art: bool) {
    with(|state| state.config.box_art = box_art);
+   save_activity_art(box_art);
+   refresh_page();
+}
+
+/// Saves the Activity art choice.
+fn save_activity_art(box_art: bool) {
    save_text(
       ACTIVITY_ART_KEY,
       if box_art {
@@ -152,7 +161,6 @@ fn set_activity_art(box_art: bool) {
          ACTIVITY_ICON
       },
    );
-   refresh_page();
 }
 
 fn set_view(grid: bool) {
@@ -415,8 +423,22 @@ fn set_platform(at: usize) {
    let Some(&(value, _)) = PLATFORMS.get(at) else {
       return;
    };
-   with(|state| value.clone_into(&mut state.config.platform));
+   // A new badge sets Activity art to what suits it (box art for the
+   // PlayStation ones, the icon for the rest); picking the same one again
+   // keeps what the user chose on the switch.
+   let box_art = with(|state| {
+      let changed = state.config.platform != value;
+      value.clone_into(&mut state.config.platform);
+      if changed {
+         state.config.box_art = box_art_by_default(value);
+      }
+      changed.then_some(state.config.box_art)
+   })
+   .flatten();
    save_text(PLATFORM_KEY, value);
+   if let Some(box_art) = box_art {
+      save_activity_art(box_art);
+   }
    refresh_page();
    // Preview the new badge on the chosen game.
    preview_active("");

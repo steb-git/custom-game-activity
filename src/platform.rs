@@ -66,6 +66,13 @@ pub fn shows_box_art(platform: &str) -> bool {
    !platform.is_empty() && platform != "desktop"
 }
 
+/// What Activity art starts on when the badge is picked: Box art for the
+/// PS5 and PS4 badges, whose real activities show it, and the game's icon
+/// for the rest. The switch can still change it afterwards.
+pub fn box_art_by_default(platform: &str) -> bool {
+   matches!(platform, "ps5" | "ps4")
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -98,5 +105,17 @@ mod tests {
       assert!(shows_box_art("ps5"));
       assert!(!shows_box_art("desktop"));
       assert!(!shows_box_art(""));
+   }
+
+   #[test]
+   fn box_art_starts_on_for_playstation_only() {
+      assert!(box_art_by_default("ps5"));
+      assert!(box_art_by_default("ps4"));
+      for (value, _) in PLATFORMS
+         .iter()
+         .filter(|(value, _)| !value.starts_with("ps"))
+      {
+         assert!(!box_art_by_default(value), "{value}");
+      }
    }
 }
