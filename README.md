@@ -127,7 +127,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ---
 
-## How to use it
+## Installation
 
 ### 1. **Have it installed**
 
@@ -136,6 +136,8 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
    **From the Plugin Catalog (recommended: you get updates; Windows, macOS and Linux)**
    - Open **Sunbird Settings**, go to **Plugin Catalog** and click <kbd>+ Repository</kbd>.
    - Type `steb-git/custom-game-activity` and add it.
+   <img width="372" height="169" alt="image" src="https://github.com/user-attachments/assets/e5ce68cb-610f-4827-a3b7-fd3b87c83db4" />
+
    - Find **custom-game-activity** at the last part of the catalog and click **Install**. New versions then come through Sunbird's updates, like any other plugin.
 
    **Or from a file**
@@ -231,7 +233,13 @@ The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+F
 ---
 
 ## Privacy notice
-No personal data is collected or stored. The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. To show a change, the plugin reads which status you picked in your Discord settings and switches it for a moment and back; no other setting is read or changed. It only changes what others see on your profile and never installs, launches or runs the game.
+No personal data is collected or stored. 
+
+The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. 
+
+Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. 
+
+To show a change, the plugin reads which status you picked in your Discord settings and switches it for a moment and back; no other setting is read or changed. It only changes what others see on your profile and never installs, launches or runs the game.
 
 > [!NOTE]
 > This only changes what other people see on your profile. It doesn't install, launch or run the game.
