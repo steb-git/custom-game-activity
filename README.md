@@ -109,19 +109,19 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="931" height="177" alt="image" src="https://github.com/user-attachments/assets/caf86bd8-ae87-4699-b2ea-bfa7e396abeb" />
 
-- ✏️ **Name it whatever you want**
+### ✏️ **Name it whatever you want**
 
   Don't like the official title? Swap it for any text you like.
 
-- 🎯 **Let real games take over (if you want)**
+### 🎯 **Let real games take over (if you want)**
 
   Switch this on and, whenever Discord spots a game you're actually playing, that game shows instead of your custom one. **Status Details** shows which one wins under **Status Priority**.
 
-- 🎧 **Your other statuses are safe**
+### 🎧 **Your other statuses are safe**
 
   Your custom status and Spotify are untouched and won't disappear, and the "time played" counter keeps going instead of starting over.
 
-- 💾 **It remembers everything**
+### 💾 **It remembers everything**
 
   Close Discord, open it again, and your game, badge, title, recents and layout are all still there.
 
