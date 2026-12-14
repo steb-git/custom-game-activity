@@ -274,6 +274,8 @@ pub struct State {
    pub account:           Option<(Node, Mounted)>,
    /// The status its tooltip shows.
    pub account_shown:     String,
+   /// Whether `keep_account_button` is trying to put the button up.
+   pub account_retrying:  bool,
 }
 
 impl State {

@@ -6,6 +6,7 @@ use sunbird_sdk::Slot;
 use crate::{
    ABOUT_TEXT,
    AUTHOR,
+   DEFER_ACCOUNT,
    PAGE_TITLE,
    REPO,
    TESTED_DISCORD,
@@ -74,6 +75,7 @@ use crate::{
    strings::elapsed,
    sunbird::plugin::{
       host::{
+         defer,
          now,
          sleep,
       },
@@ -1191,10 +1193,24 @@ pub fn refresh_account() {
    // Taken down and put up outside `with`: both call into the host.
    drop(old);
    let fresh = account_button(&label);
+   let lost = fresh.is_err();
    if let Err(err) = &fresh {
       write(Level::Info, &format!("account bar button lost: {err}"));
    }
    with(|state| state.account = fresh.ok());
+   // Newer Discord builds can refuse it while the user panel redraws: it's
+   // put back once they take it again.
+   if lost {
+      retry_account_button();
+   }
+}
+
+/// Starts [`keep_account_button`], unless it's already running.
+pub fn retry_account_button() {
+   let start = with(|state| !std::mem::replace(&mut state.account_retrying, true)).unwrap_or(false);
+   if start {
+      defer(DEFER_ACCOUNT, 0);
+   }
 }
 
 /// The account bar's button, mounted; `Err` says why it couldn't be.
@@ -1219,6 +1235,12 @@ const ACCOUNT_TRIES: u32 = 300;
 /// Gives up after [`ACCOUNT_TRIES`]; the menu stays open-able from the
 /// plugin's settings.
 pub async fn keep_account_button() {
+   keep_trying_account().await;
+   with(|state| state.account_retrying = false);
+}
+
+/// The tries of [`keep_account_button`].
+async fn keep_trying_account() {
    let mut last = String::new();
    for _ in 0..ACCOUNT_TRIES {
       let Some(label) =

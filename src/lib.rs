@@ -57,6 +57,7 @@ use crate::{
       keep_account_button,
       refresh_account,
       refresh_page,
+      retry_account_button,
    },
    presence::{
       keep_status,
@@ -154,7 +155,7 @@ const PRESENCE_HOOK: u32 = 0;
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and \
                  custom titles",
-   version: "2.1.0",
+   version: "2.2.1",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
@@ -200,13 +201,14 @@ impl Plugin for CustomGameActivity {
          posters_failed_at: 0,
          account: account_button(PAGE_TITLE).ok(),
          account_shown: PAGE_TITLE.to_owned(),
+         account_retrying: false,
       }));
       refresh_account();
       // Anything that needs the network waits for after start, so a slow
       // one doesn't hold it up.
       defer(DEFER_START, 0);
       if with(|state| state.account.is_none()).unwrap_or(false) {
-         defer(DEFER_ACCOUNT, 0);
+         retry_account_button();
       }
       Ok(())
    }
