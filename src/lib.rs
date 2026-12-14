@@ -567,17 +567,26 @@ struct Config {
 }
 
 impl Config {
+   /// From storage. Values that wouldn't make a valid activity (an ID
+   /// that isn't one, an unknown platform) are left out.
    fn load() -> Self {
+      let mut searched = read("searchedGame").map_or_default(|v| Game::from_json(&v));
+      if !valid_id(&searched.id) {
+         searched = Game::default();
+      }
       Self {
-         enabled:    read("enabled").and_then(|v| v.boolean()).unwrap_or(true),
-         searched:   read("searchedGame").map_or_default(|v| Game::from_json(&v)),
-         manual:     read("manualId").and_then(|v| v.text()).unwrap_or_default(),
-         platform:   read("platform").and_then(|v| v.text()).unwrap_or_default(),
-         title:      read("title").and_then(|v| v.text()).unwrap_or_default(),
+         enabled: read("enabled").and_then(|v| v.boolean()).unwrap_or(true),
+         searched,
+         manual: read("manualId").and_then(|v| v.text()).unwrap_or_default(),
+         platform: read("platform")
+            .and_then(|v| v.text())
+            .filter(|platform| PLATFORMS.iter().any(|(value, _)| value == platform))
+            .unwrap_or_default(),
+         title: read("title").and_then(|v| v.text()).unwrap_or_default(),
          real_first: read("realGamesFirst")
             .and_then(|v| v.boolean())
             .unwrap_or(false),
-         box_art:    read("activityArt").and_then(|v| v.text()).as_deref() != Some("icon"),
+         box_art: read("activityArt").and_then(|v| v.text()).as_deref() != Some("icon"),
       }
    }
 
@@ -660,58 +669,61 @@ struct Page {
    reason = "independent view and session flags, not a state machine"
 )]
 struct State {
-   config:        Config,
-   search:        Search,
+   config:            Config,
+   search:            Search,
    /// The name and icon found for a manual ID.
-   looked_up:     Game,
+   looked_up:         Game,
    /// When the shown game started, so the elapsed timer keeps counting.
-   started:       (String, u64),
+   started:           (String, u64),
    /// Games picked here, and games Discord detected being played, newest first.
-   recent:        Vec<Game>,
-   played:        Vec<Game>,
+   recent:            Vec<Game>,
+   played:            Vec<Game>,
    /// Steam's listing with portrait art, by Steam app ID (`None`: none).
-   portraits:     BTreeMap<String, Option<Listing>>,
+   portraits:         BTreeMap<String, Option<Listing>>,
    /// Xbox Store products by product ID (`None`: the catalog has none).
-   xbox:          BTreeMap<String, Option<XboxItem>>,
+   xbox:              BTreeMap<String, Option<XboxItem>>,
    /// Store box art by Discord application ID (`None`: there's none).
-   box_art:       BTreeMap<String, Option<BoxArt>>,
+   box_art:           BTreeMap<String, Option<BoxArt>>,
    /// The last box art lookup per application ID (see [`ART_RETRY_MS`]).
-   art_tries:     BTreeMap<String, ArtAttempt>,
+   art_tries:         BTreeMap<String, ArtAttempt>,
    /// The recents as a grid (`true`) or as a list.
-   grid:          bool,
+   grid:              bool,
    /// Steam's portrait posters (`true`) or Discord's square icons.
-   posters:       bool,
+   posters:           bool,
    /// Whether the accent outline's SVGs are filed with Sunbird, so they can
    /// be drawn in colour (see [`Paint::Accent`]).
-   filed:         bool,
-   page:          Option<Page>,
-   pages:         u64,
-   _send_hook:    Option<SendHook>,
+   filed:             bool,
+   page:              Option<Page>,
+   pages:             u64,
+   _send_hook:        Option<SendHook>,
    /// The last presence update (`d`) the client sent, as it sent it.
-   client_d:      String,
+   client_d:          String,
    /// What went out in its place (the same text when it was kept).
-   sent:          String,
+   sent:              String,
    /// How many presence updates the client has sent.
-   frames:        u64,
+   frames:            u64,
    /// While a status switch applies a change, what friends keep seeing.
-   hold:          Option<Hold>,
+   hold:              Option<Hold>,
    /// A status the user picked themselves while a switch ran: it's kept,
    /// not switched back.
-   picked:        Option<String>,
+   picked:            Option<String>,
    /// Bumped by each apply request; only the newest one runs.
-   apply_gen:     u64,
-   applying:      bool,
+   apply_gen:         u64,
+   applying:          bool,
    /// An "Applying…" banner is waiting for its "applied" one.
-   announce:      bool,
+   announce:          bool,
    /// Why the last change couldn't be shown, in a few words, until the next
    /// try.
-   apply_error:   Option<Failure>,
+   apply_error:       Option<Failure>,
    /// When the last status switch ended.
-   last_switch:   u64,
+   last_switch:       u64,
+   /// When a poster request (Xbox Store or Steam) last failed: they wait
+   /// [`ART_RETRY_MS`] after one, rather than being asked again at once.
+   posters_failed_at: u64,
    /// The account bar button, kept so it stays.
-   account:       Option<(Node, Mounted)>,
+   account:           Option<(Node, Mounted)>,
    /// The status its tooltip shows.
-   account_shown: String,
+   account_shown:     String,
 }
 
 impl State {
@@ -794,12 +806,16 @@ impl State {
    }
 
    /// The store box art the activity carries for the active game, if the
-   /// badge is one that shows it and the art has been found.
+   /// badge is one that shows it and Discord took the art.
    fn box_art(&self) -> Option<&BoxArt> {
       if !self.config.wants_box_art() {
          return None;
       }
-      self.box_art.get(self.config.active_id()?)?.as_ref()
+      self
+         .box_art
+         .get(self.config.active_id()?)?
+         .as_ref()
+         .filter(|art| art.asset.is_some())
    }
 
    /// The Xbox Store art for `game` from its best-matching product: the
@@ -998,12 +1014,24 @@ fn show_preview(game: &Game, detail: &str, platform: &str, title: &str) {
       badge.push_str("  •  ");
       badge.push_str(detail);
    }
-   with(|state| state.announce = true);
-   banner(
-      &format!("Applying… · {}", shown_name(game, title)),
-      &format!("{badge}\nShowing it on your profile…"),
-      None,
-   );
+   let enabled = with(|state| {
+      state.announce = state.config.enabled;
+      state.config.enabled
+   })
+   .unwrap_or(false);
+   if enabled {
+      banner(
+         &format!("Applying… · {}", shown_name(game, title)),
+         &format!("{badge}\nShowing it on your profile…"),
+         None,
+      );
+   } else {
+      banner(
+         &format!("Saved · {}", shown_name(game, title)),
+         &format!("{badge}\nTurn on “Show my custom game” to show it."),
+         None,
+      );
+   }
 }
 
 /// The basics of what's showing, for the "Game status set" banner: the
@@ -1027,7 +1055,10 @@ fn status_summary(state: &State) -> String {
 /// The second banner, once a change shows (or a turned-off game is gone).
 fn announce_applied() {
    let Some(shown) = with(|state| {
-      if !std::mem::take(&mut state.announce) {
+      // Turned on with no game picked: nothing to tell.
+      if !std::mem::take(&mut state.announce)
+         || (state.config.enabled && state.active_game().is_none())
+      {
          return None;
       }
       Some(
@@ -1138,19 +1169,30 @@ async fn detectable_games(quiet: bool) -> Result<(), String> {
          None,
       );
    }
-   let list = get_json("https://discord.com/api/v10/applications/detectable".to_owned()).await;
+   let games = get_json("https://discord.com/api/v10/applications/detectable".to_owned())
+      .await
+      .and_then(|list| detectable_list(&list));
+   // Every failure (no answer, or one with no games) holds off quiet retries.
    with(|state| {
       state.search.loading = false;
-      state.search.failed = list.is_err();
-      if list.is_err() {
+      state.search.failed = games.is_err();
+      if games.is_err() {
          state.search.failed_at = now();
       }
    });
-   let list = list?;
-   if with(|state| state.search.games.is_some()).unwrap_or(true) {
-      return Ok(());
-   }
-   // Keep only what the plugin uses; the full objects take several MB.
+   let games = games?;
+   // Prepared once here, not on every keystroke.
+   let keys = games.iter().map(|game| SearchKey::of(&game.name)).collect();
+   with(|state| {
+      state.search.keys = keys;
+      state.search.games = Some(games);
+   });
+   Ok(())
+}
+
+/// The games of Discord's detectable list, with only what the plugin uses
+/// (the full objects take several MB).
+fn detectable_list(list: &Value) -> Result<Vec<Game>, String> {
    let games = list
       .items()
       .iter()
@@ -1194,20 +1236,21 @@ async fn detectable_games(quiet: bool) -> Result<(), String> {
    if games.is_empty() {
       return Err("Unexpected detectable response".to_owned());
    }
-   // Prepared once here, not on every keystroke.
-   let keys = games.iter().map(|game| SearchKey::of(&game.name)).collect();
-   with(|state| {
-      state.search.keys = keys;
-      state.search.games = Some(games);
-   });
-   Ok(())
+   Ok(games)
 }
 
 /// The game's name and icon from Discord's /rpc endpoint, if it answers.
 async fn rpc_game(id: &str) -> Option<Game> {
-   let data = get_json(format!("https://discord.com/api/v10/applications/{id}/rpc"))
-      .await
-      .ok()?;
+   let data = match get_json(format!("https://discord.com/api/v10/applications/{id}/rpc")).await {
+      Ok(data) => data,
+      Err(err) => {
+         write(
+            Level::Warn,
+            &format!("custom-game-activity: game {id}: {err}"),
+         );
+         return None;
+      },
+   };
    Some(Game {
       id: id.to_owned(),
       name: field(&data, "name"),
@@ -1219,7 +1262,8 @@ async fn rpc_game(id: &str) -> Option<Game> {
 /// Finds a manual ID's name and icon, in the downloaded list or from Discord.
 async fn look_up(id: String) {
    let known = with(|state| {
-      if state.looked_up.id == id {
+      // A lookup that found no name is tried again.
+      if state.looked_up.id == id && !state.looked_up.name.is_empty() {
          return Some(state.looked_up.clone());
       }
       state
@@ -1285,9 +1329,12 @@ async fn fetch_portraits() {
 /// the games the Xbox Store has no poster for. Does nothing while square
 /// art is chosen.
 async fn fetch_portraits_for(games: &[Game]) {
-   if !with(|state| state.posters).unwrap_or(false) {
+   let go =
+      with(|state| state.posters && now().saturating_sub(state.posters_failed_at) >= ART_RETRY_MS);
+   if go != Some(true) {
       return;
    }
+   let failed = || with(|state| state.posters_failed_at = now());
    let xbox = games
       .iter()
       .flat_map(|game| game.xbox.iter().cloned())
@@ -1297,6 +1344,8 @@ async fn fetch_portraits_for(games: &[Game]) {
          Level::Warn,
          &format!("custom-game-activity: Xbox posters: {err}"),
       );
+      // Steam may still have posters for these games.
+      failed();
    }
    let wanted = with(|state| {
       // Every Steam ID of every game without an Xbox poster: which one is
@@ -1327,10 +1376,18 @@ async fn fetch_portraits_for(games: &[Game]) {
       "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
       url_encode(&input)
    );
-   // On a failed request nothing is recorded, so it's asked again next time
+   // On a failed request nothing is recorded, so it's asked again later
    // instead of being taken as "Steam has no art".
-   let Ok(data) = get_json(url).await else {
-      return;
+   let data = match get_json(url).await {
+      Ok(data) => data,
+      Err(err) => {
+         write(
+            Level::Warn,
+            &format!("custom-game-activity: Steam posters: {err}"),
+         );
+         failed();
+         return;
+      },
    };
    let items = data
       .get("response")
@@ -1401,9 +1458,11 @@ async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
          let image = |purpose: &str, size: &str| {
             images
                .iter()
-               .find(|image| field(image, "ImagePurpose") == purpose)
+               .filter(|image| field(image, "ImagePurpose") == purpose)
                .map(|image| field(image, "Uri"))
-               .filter(|uri| uri.starts_with("//store-images.s-microsoft.com/"))
+               .find(|uri| {
+                  uri.starts_with("//store-images.s-microsoft.com/") && !uri.contains(['?', '#'])
+               })
                .map_or_default(|uri| format!("https:{uri}?{size}"))
          };
          found.insert(
@@ -1458,16 +1517,31 @@ async fn external_asset(app: &str, url: &str) -> Option<String> {
          return None;
       },
    };
-   let data = Value::parse(&response.body)?;
-   let path = field(data.items().first()?, "external_asset_path");
-   (!path.is_empty()).then(|| format!("mp:{path}"))
+   let path = Value::parse(&response.body)
+      .and_then(|data| {
+         data
+            .items()
+            .first()
+            .map(|item| field(item, "external_asset_path"))
+      })
+      .unwrap_or_default();
+   if path.is_empty() {
+      write(
+         Level::Warn,
+         "custom-game-activity: external-assets: unexpected reply",
+      );
+      return None;
+   }
+   Some(format!("mp:{path}"))
 }
 
 /// Finds the active game's box art and has Discord take it, when the badge is
 /// one that shows box art. A game is looked up once; a lookup that's still
 /// running or failed (network, or Discord refusing the art) holds off the
 /// next for [`ART_RETRY_MS`], since this runs after every menu event.
-async fn fetch_box_art() {
+/// Returns whether it found art Discord took, which the profile doesn't
+/// show until the next update.
+async fn fetch_box_art() -> bool {
    let wanted = with(|state| {
       let config = &state.config;
       if !config.enabled || !config.wants_box_art() {
@@ -1499,9 +1573,10 @@ async fn fetch_box_art() {
    })
    .flatten();
    let Some(game) = wanted else {
-      return;
+      return false;
    };
    let found = box_art_for(game.clone()).await;
+   let taken = matches!(&found, Ok(Some(BoxArt { asset: Some(_), .. })));
    with(|state| {
       match found {
          Ok(art) => {
@@ -1524,6 +1599,7 @@ async fn fetch_box_art() {
       }
    });
    refresh_page();
+   taken
 }
 
 /// The box art for `game` and Discord's key for it: `Ok(None)` when the
@@ -1607,6 +1683,10 @@ fn rewrite(d: &str) -> Option<String> {
          } else {
             String::new()
          },
+         // Known only from the game list (a manual ID /rpc doesn't know).
+         state
+            .active_game()
+            .map_or_default(|game| state.known(&game).name),
       ]
       .into_iter()
       .find(|name| !name.is_empty())
@@ -1627,10 +1707,7 @@ fn rewrite(d: &str) -> Option<String> {
          let _ = write!(activity, r#","platform":{}"#, quote(&config.platform));
       }
       // Console and device activities show the game's box art, not its icon.
-      if let Some(BoxArt {
-         asset: Some(asset), ..
-      }) = state.box_art()
-      {
+      if let Some(asset) = state.box_art().and_then(|art| art.asset.as_ref()) {
          let _ = write!(activity, r#","assets":{{"large_image":{}"#, quote(asset));
          // The picture's hover text; Discord takes 2 to 128 characters.
          if name.chars().count() >= 2 {
@@ -1796,15 +1873,21 @@ async fn apply_now() {
    }
    refresh_page();
    let mut failures = 0;
+   let mut ended = false;
    // Changes made while a switch runs are caught by the next round.
    for _ in 0..MAX_ROUNDS {
       if !out_of_date() {
+         ended = true;
          break;
       }
       match switch_status().await {
          Switch::Done => failures = 0,
-         Switch::Skipped => break,
+         Switch::Skipped => {
+            ended = true;
+            break;
+         },
          Switch::Stuck(status, failure) => {
+            ended = true;
             with(|state| {
                state.announce = false;
                state.apply_error = Some(failure);
@@ -1833,15 +1916,8 @@ async fn apply_now() {
                .map(|&wait| asked.map_or(wait, |asked| wait.max(asked + RATE_MARGIN_MS)))
                .filter(|&wait| wait <= MAX_WAIT_MS);
             let Some(wait) = wait else {
-               with(|state| {
-                  state.announce = false;
-                  state.apply_error = Some(failure);
-               });
-               banner(
-                  "Change not shown yet",
-                  &format!("{MANUAL_APPLY} The next change tries again by itself."),
-                  None,
-               );
+               not_shown(failure);
+               ended = true;
                break;
             };
             failures += 1;
@@ -1849,9 +1925,30 @@ async fn apply_now() {
          },
       }
    }
+   // Out of rounds while still out of date, and no newer request waiting
+   // to take over.
+   if !ended && with(|state| state.apply_gen == generation).unwrap_or(false) && out_of_date() {
+      not_shown(Failure {
+         code:   "Not shown".to_owned(),
+         reason: "Discord didn't show the change after several tries (Not shown)".to_owned(),
+      });
+   }
    with(|state| state.applying = false);
    announce_applied();
    refresh_page();
+}
+
+/// Tells the user a change didn't show, and how to show it by hand.
+fn not_shown(failure: Failure) {
+   with(|state| {
+      state.announce = false;
+      state.apply_error = Some(failure);
+   });
+   banner(
+      "Change not shown yet",
+      &format!("{MANUAL_APPLY} The next change tries again by itself."),
+      None,
+   );
 }
 
 /// Why a change couldn't be shown: a code short enough for the Status
@@ -1978,8 +2075,17 @@ async fn switch_status() -> Switch {
    {
       sleep(left).await;
    }
-   if let Err(err) = settle_pending().await {
-      return Switch::Failed(err.failure("switching back"), err.wait);
+   let seen = with(|state| state.frames).unwrap_or(0);
+   match settle_pending().await {
+      Err(err) => return Switch::Failed(err.failure("switching back"), err.wait),
+      // Putting the status back made Discord send a fresh update with the
+      // game: that's this round's switch.
+      Ok(true) => {
+         update_after(seen).await;
+         with(|state| state.last_switch = now());
+         return Switch::Done;
+      },
+      Ok(false) => {},
    }
    let chosen = match chosen_status().await {
       Ok(status) => status,
@@ -2106,18 +2212,19 @@ fn save_pending(chosen: &str, temp: &str) {
 }
 
 /// Finishes a switch of this account that wasn't switched back: if the
-/// account still has the temporary status, the one to go back to is set. A
-/// note older than [`PENDING_MAX_MS`] is dropped, as the user may have
-/// picked that status themselves since.
-async fn settle_pending() -> Result<(), ApiError> {
+/// account still has the temporary status, the one to go back to is set
+/// (`Ok(true)`). A note older than [`PENDING_MAX_MS`] is dropped, as the
+/// user may have picked that status themselves since.
+async fn settle_pending() -> Result<bool, ApiError> {
    let key = pending_key();
    let Some(pending) = read(&key) else {
-      return Ok(());
+      return Ok(false);
    };
    let (chosen, temp) = (field(&pending, "chosen"), field(&pending, "temp"));
    let at = pending.get("at").and_then(|at| at.unsigned()).unwrap_or(0);
    let fresh = now().saturating_sub(at) < PENDING_MAX_MS;
-   if fresh && STATUSES.contains(&chosen.as_str()) && chosen_status().await? == temp {
+   let wrote = fresh && STATUSES.contains(&chosen.as_str()) && chosen_status().await? == temp;
+   if wrote {
       set_status(&chosen).await?;
       write(
          Level::Info,
@@ -2127,7 +2234,7 @@ async fn settle_pending() -> Result<(), ApiError> {
       );
    }
    storage::delete(&key);
-   Ok(())
+   Ok(wrote)
 }
 
 /// Switches back after a switch to `temp` (see [`switch_back`]), then waits
@@ -2245,7 +2352,7 @@ async fn recover_switch() {
       let settled = settle_pending().await;
       with(|state| state.applying = false);
       let wait = match settled {
-         Ok(()) => return,
+         Ok(_) => return,
          Err(err) => {
             write(
                Level::Warn,
@@ -4263,6 +4370,7 @@ fn set_enabled(on: bool) {
          None,
       );
    } else if !preview_active("Turned on") {
+      with(|state| state.announce = false);
       banner("Custom game on", "Pick a game to show it.", None);
    }
 }
@@ -4303,7 +4411,22 @@ async fn show_page() {
    }
    fetch_portraits().await;
    refresh_page();
-   fetch_box_art().await;
+   // The apply and the timer run on their own, so neither waits for the
+   // other.
+   if fetch_box_art().await && presence_sent() {
+      defer(DEFER_APPLY, 0);
+   }
+   defer(DEFER_TIMER, generation);
+}
+
+/// Whether the client has sent a presence update since the plugin started.
+/// Before that, the first one carries every change anyway.
+fn presence_sent() -> bool {
+   with(|state| !state.client_d.is_empty()).unwrap_or(false)
+}
+
+/// Keeps the menu's elapsed timer ticking while menu `generation` is open.
+async fn tick_timer(generation: u64) {
    loop {
       sleep(1000).await;
       let alive = with(|state| {
@@ -4425,6 +4548,14 @@ fn recent_at(base: u32, at: usize) -> Option<Game> {
 
 struct CustomGameActivity;
 
+// `host::defer` tags: work started once the current call returns.
+/// Box art and an unfinished switch, after start.
+const DEFER_START: u32 = 0;
+/// An apply that shouldn't hold up the call that asked for it.
+const DEFER_APPLY: u32 = 1;
+/// The open menu's timer (`id` = the menu's generation).
+const DEFER_TIMER: u32 = 2;
+
 #[sunbird_sdk::plugin(
    grants: [gateway_send, http, discord_read, discord_write],
    platform: "desktop",
@@ -4474,15 +4605,10 @@ impl Plugin for CustomGameActivity {
          announce: false,
          apply_error: None,
          last_switch: 0,
+         posters_failed_at: 0,
          account: account_button(PAGE_TITLE),
          account_shown: PAGE_TITLE.to_owned(),
       }));
-      if storage::keys()
-         .iter()
-         .any(|key| key.starts_with(PENDING_SWITCH_KEY))
-      {
-         defer(0, 0);
-      }
       if let Some(id) = manual {
          look_up(id).await;
       }
@@ -4490,12 +4616,29 @@ impl Plugin for CustomGameActivity {
          backfill_icon(id).await;
       }
       refresh_account();
-      fetch_box_art().await;
+      // Box art and an unfinished switch wait for after start.
+      defer(DEFER_START, 0);
       Ok(())
    }
 
-   async fn deferred(_tag: u32, _id: u64) {
-      recover_switch().await;
+   async fn deferred(tag: u32, id: u64) {
+      match tag {
+         DEFER_APPLY => apply_now().await,
+         DEFER_TIMER => tick_timer(id).await,
+         _ => {
+            // After start: art found once the client has sent an update
+            // needs a fresh one; then an unfinished switch is finished.
+            if fetch_box_art().await && presence_sent() {
+               apply_now().await;
+            }
+            if storage::keys()
+               .iter()
+               .any(|key| key.starts_with(PENDING_SWITCH_KEY))
+            {
+               recover_switch().await;
+            }
+         },
+      }
    }
 
    async fn setting_changed(key: String, value: Setting) {
