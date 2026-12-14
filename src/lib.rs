@@ -30,6 +30,8 @@ use sunbird::plugin::{
       intercept,
    },
    host::{
+      current_user,
+      defer,
       now,
       sleep,
    },
@@ -691,9 +693,11 @@ struct State {
    sent:          String,
    /// How many presence updates the client has sent.
    frames:        u64,
-   /// While a status switch applies a change: the update whose status,
-   /// `since` and `afk` go out instead, so friends keep seeing the usual one.
-   hold:          Option<String>,
+   /// While a status switch applies a change, what friends keep seeing.
+   hold:          Option<Hold>,
+   /// A status the user picked themselves while a switch ran: it's kept,
+   /// not switched back.
+   picked:        Option<String>,
    /// Bumped by each apply request; only the newest one runs.
    apply_gen:     u64,
    applying:      bool,
@@ -711,6 +715,48 @@ struct State {
 }
 
 impl State {
+   /// The update whose status goes out in place of the client's `status`,
+   /// while a switch holds one; none once the hold ran past its time.
+   /// Before the user picks a status, a status the switch explains (chosen,
+   /// shown, temporary) is held, and any other is the user's pick. After a
+   /// pick, the statuses the plugin wrote show the pick, and any other is a
+   /// newer pick; picks go out as they are.
+   fn held(&mut self, status: Option<&str>) -> Option<String> {
+      let hold = self.hold.as_mut()?;
+      if now() > hold.until {
+         self.hold = None;
+         return None;
+      }
+      let Some(status) = status else {
+         return Some(hold.d.clone());
+      };
+      let explained = if self.picked.is_some() {
+         hold.ours.iter().any(|ours| ours == status)
+      } else {
+         hold.expected.iter().any(|known| known == status)
+      };
+      if explained {
+         return Some(hold.d.clone());
+      }
+      if let Some(d) = Value::parse(&hold.d) {
+         d.set("status", &quote(status));
+         hold.d = d.to_text();
+      }
+      self.picked = Some(status.to_owned());
+      None
+   }
+
+   /// Notes that the switch writes `status`, and gives the hold its full
+   /// time again from now.
+   fn writing(&mut self, status: &str) {
+      if let Some(hold) = self.hold.as_mut() {
+         if !hold.ours.iter().any(|ours| ours == status) {
+            hold.ours.push(status.to_owned());
+         }
+         hold.until = now() + HOLD_MAX_MS;
+      }
+   }
+
    /// The game that will be shown, with its name and icon if known.
    fn active_game(&self) -> Option<Game> {
       let id = self.config.active_id()?;
@@ -1642,6 +1688,43 @@ const SWITCH_GAP_MS: u64 = 3000;
 /// The most switches one apply makes: changes made while one runs get the
 /// next, and failed tries count too.
 const MAX_ROUNDS: usize = 6;
+/// Added to the wait Discord asks for when it rate limits.
+const RATE_MARGIN_MS: u32 = 500;
+/// The longest a switch keeps friends seeing the old status, even while the
+/// switch back is still being retried.
+const HOLD_MAX_MS: u64 = 15_000;
+/// Storage key (then `:` and the account's ID) of a switch that may not be
+/// switched back yet: `{"chosen": …, "temp": …, "at": …}`. It stays until the
+/// account is known to be off the temporary status, so a switch back that
+/// failed, or one Discord or the plugin stopped half way, is finished later (by
+/// the next switch, or right after the next start).
+const PENDING_SWITCH_KEY: &str = "pendingSwitch";
+/// How often a waiting apply looks whether the running one has ended.
+const BUSY_POLL_MS: u32 = 200;
+/// How long recovery waits while Discord has no session to ask with yet
+/// (before its own first request).
+const NOT_READY_RETRY_MS: u32 = 15_000;
+/// How old an unfinished switch's note may get before it's dropped.
+const PENDING_MAX_MS: u64 = 10 * 60 * 1000;
+/// How often recovery at start tries before leaving it to the next switch.
+const RECOVER_TRIES: u32 = 8;
+/// The statuses Discord's settings know.
+const STATUSES: [&str; 4] = ["online", "idle", "dnd", "invisible"];
+
+/// What a running status switch keeps friends seeing.
+struct Hold {
+   /// The update whose status, `since` and `afk` go out in place of the
+   /// client's.
+   d:        String,
+   /// The statuses the client may send while the switch runs, until the
+   /// user picks one: the chosen, the shown and the temporary one.
+   expected: [String; 3],
+   /// The statuses the switch wrote (or is writing).
+   ours:     Vec<String>,
+   /// When the hold lapses (`now()`, ms): [`HOLD_MAX_MS`] after the last
+   /// write.
+   until:    u64,
+}
 
 /// `d` with the status, `since` and `afk` of the update `hold`.
 fn keep_status(d: &str, hold: &str) -> Option<String> {
@@ -1691,17 +1774,25 @@ async fn apply_now() {
       return;
    };
    sleep(APPLY_PAUSE_MS).await;
-   let go = with(|state| {
-      let go = state.apply_gen == generation && !state.applying;
-      if go {
-         state.applying = true;
-         state.apply_error = None;
+   // The newest request waits for a running apply (or recovery) to end,
+   // rather than counting on it to catch this change.
+   loop {
+      let turn = with(|state| {
+         if state.apply_gen != generation {
+            Some(false)
+         } else if state.applying {
+            None
+         } else {
+            state.applying = true;
+            state.apply_error = None;
+            Some(true)
+         }
+      });
+      match turn {
+         Some(Some(true)) => break,
+         Some(None) => sleep(BUSY_POLL_MS).await,
+         _ => return,
       }
-      go
-   })
-   .unwrap_or(false);
-   if !go {
-      return;
    }
    refresh_page();
    let mut failures = 0;
@@ -1739,7 +1830,7 @@ async fn apply_now() {
             );
             let wait = RETRY_MS
                .get(failures)
-               .map(|&wait| asked.map_or(wait, |asked| wait.max(asked + 500)))
+               .map(|&wait| asked.map_or(wait, |asked| wait.max(asked + RATE_MARGIN_MS)))
                .filter(|&wait| wait <= MAX_WAIT_MS);
             let Some(wait) = wait else {
                with(|state| {
@@ -1776,9 +1867,12 @@ struct Failure {
 /// row), what that means (for the card), and how long Discord asked to wait
 /// before the next one (429).
 struct ApiError {
-   code: String,
-   why:  &'static str,
-   wait: Option<u32>,
+   code:   String,
+   why:    &'static str,
+   wait:   Option<u32>,
+   /// The request may have reached Discord anyway (no answer, or a server
+   /// error).
+   unsure: bool,
 }
 
 impl ApiError {
@@ -1809,11 +1903,13 @@ impl ApiError {
          code: format!("HTTP {status}"),
          why,
          wait,
+         unsure: status >= 500,
       }
    }
 
    /// From a request that got no answer.
    fn unsent(err: RequestError) -> Self {
+      let unsure = matches!(err, RequestError::Network);
       let (code, why) = match err {
          RequestError::NoSessionYet => ("No session", "Discord isn't connected yet"),
          RequestError::BadPath => ("Bad path", "the plugin asked for a wrong address"),
@@ -1823,6 +1919,17 @@ impl ApiError {
          code: code.to_owned(),
          why,
          wait: None,
+         unsure,
+      }
+   }
+
+   /// Settings the plugin can't read.
+   fn bad_settings() -> Self {
+      Self {
+         code:   "Bad settings".to_owned(),
+         why:    "couldn't read your settings",
+         wait:   None,
+         unsure: false,
       }
    }
 
@@ -1861,7 +1968,8 @@ async fn update_after(seen: u64) -> bool {
 
 /// Switches the status for a moment and back, so Discord sends a fresh
 /// presence update. Switches are kept [`SWITCH_GAP_MS`] apart, so a burst
-/// of changes doesn't run into Discord's rate limit.
+/// of changes doesn't run into Discord's rate limit. A switch an earlier one
+/// left unfinished is finished first.
 async fn switch_status() -> Switch {
    let since = now().saturating_sub(with(|state| state.last_switch).unwrap_or(0));
    if let Some(left) = SWITCH_GAP_MS
@@ -1869,6 +1977,9 @@ async fn switch_status() -> Switch {
       .and_then(|left| u32::try_from(left).ok())
    {
       sleep(left).await;
+   }
+   if let Err(err) = settle_pending().await {
+      return Switch::Failed(err.failure("switching back"), err.wait);
    }
    let chosen = match chosen_status().await {
       Ok(status) => status,
@@ -1896,41 +2007,53 @@ async fn switch_status() -> Switch {
       return Switch::Skipped;
    };
 
-   with(|state| state.hold = Some(hold));
-   if let Err(err) = set_status(temp).await {
-      with(|state| {
-         state.hold = None;
-         state.last_switch = now();
-      });
-      return Switch::Failed(err.failure("switching status"), err.wait);
-   }
-   let answered = update_after(seen).await;
-   let seen = with(|state| state.frames).unwrap_or(0);
-   // Switching back matters most: keep at it, as long as Discord asks
-   // between tries when it rate limits.
-   let mut restored = set_status(&chosen).await;
-   for wait in RESTORE_RETRY_MS {
-      let Err(err) = &restored else {
-         break;
-      };
-      sleep(err.wait.map_or(wait, |asked| asked + 500)).await;
-      restored = set_status(&chosen).await;
-   }
-   if restored.is_ok() {
-      update_after(seen).await;
-   }
    with(|state| {
-      state.hold = None;
-      state.last_switch = now();
+      state.hold = Some(Hold {
+         d:        hold,
+         expected: [chosen.clone(), shown, temp.to_owned()],
+         ours:     vec![temp.to_owned()],
+         until:    now() + HOLD_MAX_MS,
+      });
+      state.picked = None;
    });
+   save_pending(&chosen, temp);
+   let switched = set_status(temp).await;
+   with(|state| state.writing(temp));
+   let (answered, unsure) = match switched {
+      Ok(()) => (update_after(seen).await, false),
+      // The answer got lost, so the switch may have gone through: give it
+      // time to show, then look.
+      Err(err) if err.unsure => {
+         update_after(seen).await;
+         (false, true)
+      },
+      Err(err) => {
+         end_switch(true);
+         return Switch::Failed(err.failure("switching status"), err.wait);
+      },
+   };
+   let restored = put_back(&chosen, temp, unsure).await;
+   // A switch back that failed stays pending, to be finished later.
+   end_switch(restored.is_ok());
 
-   if let Err(err) = restored {
-      let failure = err.failure("switching back");
-      write(
-         Level::Warn,
-         &format!("custom-game-activity: {}", failure.reason),
-      );
-      return Switch::Stuck(chosen, failure);
+   match restored {
+      Err((target, err)) => {
+         let failure = err.failure("switching back");
+         write(
+            Level::Warn,
+            &format!("custom-game-activity: {}", failure.reason),
+         );
+         return Switch::Stuck(target, failure);
+      },
+      Ok(None) => {
+         // The user's own status change sent an update with the game too.
+         write(
+            Level::Info,
+            "custom-game-activity: status changed during the switch; left as it is",
+         );
+         return Switch::Done;
+      },
+      Ok(Some(_)) => {},
    }
    if !answered {
       return Switch::Failed(
@@ -1946,6 +2069,197 @@ async fn switch_status() -> Switch {
       &format!("custom-game-activity: applied ({chosen} → {temp} → {chosen})"),
    );
    Switch::Done
+}
+
+/// Ends a switch: friends see the client's own status again. `settled`: the
+/// account is known to be off the temporary status, so nothing is left to
+/// put back.
+fn end_switch(settled: bool) {
+   with(|state| {
+      state.hold = None;
+      state.last_switch = now();
+   });
+   if settled {
+      storage::delete(&pending_key());
+   }
+}
+
+/// Storage key of the signed-in account's unfinished switch.
+fn pending_key() -> String {
+   current_user().map_or_else(
+      || PENDING_SWITCH_KEY.to_owned(),
+      |id| format!("{PENDING_SWITCH_KEY}:{id}"),
+   )
+}
+
+/// Notes that the account may be on `temp` and should go back to `chosen`.
+fn save_pending(chosen: &str, temp: &str) {
+   save(
+      &pending_key(),
+      &format!(
+         r#"{{"chosen":{},"temp":{},"at":{}}}"#,
+         quote(chosen),
+         quote(temp),
+         now()
+      ),
+   );
+}
+
+/// Finishes a switch of this account that wasn't switched back: if the
+/// account still has the temporary status, the one to go back to is set. A
+/// note older than [`PENDING_MAX_MS`] is dropped, as the user may have
+/// picked that status themselves since.
+async fn settle_pending() -> Result<(), ApiError> {
+   let key = pending_key();
+   let Some(pending) = read(&key) else {
+      return Ok(());
+   };
+   let (chosen, temp) = (field(&pending, "chosen"), field(&pending, "temp"));
+   let at = pending.get("at").and_then(|at| at.unsigned()).unwrap_or(0);
+   let fresh = now().saturating_sub(at) < PENDING_MAX_MS;
+   if fresh && STATUSES.contains(&chosen.as_str()) && chosen_status().await? == temp {
+      set_status(&chosen).await?;
+      write(
+         Level::Info,
+         &format!(
+            "custom-game-activity: put the status back to {chosen} after an unfinished switch"
+         ),
+      );
+   }
+   storage::delete(&key);
+   Ok(())
+}
+
+/// Switches back after a switch to `temp` (see [`switch_back`]), then waits
+/// for the update that brings. A status the user picks during that wait is
+/// looked at too.
+async fn put_back(
+   chosen: &str,
+   temp: &str,
+   check: bool,
+) -> Result<Option<String>, (String, ApiError)> {
+   let mut check = check;
+   loop {
+      let seen = with(|state| state.frames).unwrap_or(0);
+      let restored = switch_back(chosen, temp, check).await;
+      if matches!(restored, Ok(Some(_))) {
+         update_after(seen).await;
+      }
+      let picked = with(|state| state.picked.clone()).flatten();
+      if let (Ok(Some(set)), Some(pick)) = (&restored, &picked)
+         && set != pick
+      {
+         check = true;
+         continue;
+      }
+      return restored;
+   }
+}
+
+/// Puts the status back to `chosen` after a switch to `temp`; `Ok` with the
+/// status the account was left on, or `Ok(None)` when the user changed it
+/// themselves and it was left alone. A status the user picks meanwhile
+/// wins. One picked in this Discord shows in its updates (`picked`): then
+/// `chosen` isn't written any more, and a status the plugin wrote is
+/// replaced with the pick, in case it landed after the pick. One picked on
+/// another device is caught by reading the status before each retry; `check`
+/// reads it before the first try too (the first try normally follows the
+/// read before the switch by a few seconds). Retries wait
+/// [`RESTORE_RETRY_MS`], or as long as Discord asks when it rate limits;
+/// when they run out, the error comes with the status that was meant to be
+/// set.
+///
+/// The settings carry no sign of who set a status, so a pick that equals a
+/// status the plugin wrote (the temporary one, or `chosen` once the switch
+/// back went out) can't be told apart from it.
+async fn switch_back(
+   chosen: &str,
+   temp: &str,
+   check: bool,
+) -> Result<Option<String>, (String, ApiError)> {
+   let mut waits = RESTORE_RETRY_MS.into_iter();
+   let mut check = check;
+   let mut noted = chosen.to_owned();
+   loop {
+      let pick = with(|state| state.picked.clone()).flatten();
+      let target = pick.clone().unwrap_or_else(|| chosen.to_owned());
+      if target != noted {
+         save_pending(&target, temp);
+         noted.clone_from(&target);
+      }
+      let err = 'attempt: {
+         if check || pick.is_some() {
+            match chosen_status().await {
+               Ok(now) if now == target => return Ok(Some(target)),
+               Ok(now) => {
+                  let ours = with(|state| {
+                     state
+                        .hold
+                        .as_ref()
+                        .is_some_and(|hold| hold.ours.contains(&now))
+                  })
+                  .unwrap_or(false);
+                  // Changed on another device, or by the user after a pick.
+                  if now != temp && !ours {
+                     return Ok(None);
+                  }
+               },
+               Err(err) => break 'attempt err,
+            }
+         }
+         with(|state| state.writing(&target));
+         let written = set_status(&target).await;
+         with(|state| state.writing(&target));
+         match written {
+            Ok(()) => return Ok(Some(target)),
+            Err(err) => err,
+         }
+      };
+      let Some(wait) = waits.next() else {
+         return Err((target, err));
+      };
+      sleep(err.wait.map_or(wait, |asked| asked + RATE_MARGIN_MS)).await;
+      check = true;
+   }
+}
+
+/// Right after start: finishes a switch that Discord or the plugin stopped
+/// half way, taking turns with applies. Waits while Discord has no session
+/// (or account) yet; after [`RECOVER_TRIES`], the next switch finishes it.
+async fn recover_switch() {
+   for _ in 0..RECOVER_TRIES {
+      if current_user().is_none() {
+         sleep(NOT_READY_RETRY_MS).await;
+         continue;
+      }
+      if read(&pending_key()).is_none() {
+         return;
+      }
+      loop {
+         match with(|state| !std::mem::replace(&mut state.applying, true)) {
+            Some(true) => break,
+            Some(false) => sleep(BUSY_POLL_MS).await,
+            None => return,
+         }
+      }
+      let settled = settle_pending().await;
+      with(|state| state.applying = false);
+      let wait = match settled {
+         Ok(()) => return,
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!(
+                  "custom-game-activity: {}",
+                  err.failure("finishing an unfinished switch").reason
+               ),
+            );
+            err.wait
+               .map_or(NOT_READY_RETRY_MS, |asked| asked + RATE_MARGIN_MS)
+         },
+      };
+      sleep(wait).await;
+   }
 }
 
 fn status_name(status: &str) -> &str {
@@ -1969,28 +2283,34 @@ async fn chosen_status() -> Result<String, ApiError> {
       .and_then(|body| body.get("settings"))
       .and_then(|settings| settings.text())
       .and_then(|text| from_base64(&text))
-      .ok_or_else(|| {
-         ApiError {
-            code: "Bad settings".to_owned(),
-            why:  "couldn't read your settings",
-            wait: None,
-         }
-      })?;
-   // status (11) → status (1) → value (1); left out, it's online.
-   Ok(proto_bytes(&proto, 11)
-      .and_then(|status| proto_bytes(status, 1))
-      .and_then(|value| proto_bytes(value, 1))
-      .and_then(|text| std::str::from_utf8(text).ok())
-      .filter(|text| !text.is_empty())
-      .unwrap_or("online")
-      .to_owned())
+      .ok_or_else(ApiError::bad_settings)?;
+   // status (11) → status (1) → value (1); left out, it's online. Settings
+   // that can't be read are an error, not online: the switch back would
+   // otherwise set an Idle or Do Not Disturb user to Online.
+   let text = proto_path(&proto, &[11, 1, 1]).map_err(|BadProto| ApiError::bad_settings())?;
+   let status = match text {
+      None | Some(b"") => "online",
+      Some(text) => std::str::from_utf8(text).map_err(|_| ApiError::bad_settings())?,
+   };
+   if STATUSES.contains(&status) {
+      Ok(status.to_owned())
+   } else {
+      Err(ApiError::bad_settings())
+   }
 }
 
 /// Sets the status in the account's settings, which every Discord the
 /// account is signed in to follows.
 async fn set_status(status: &str) -> Result<(), ApiError> {
+   // A length-delimited field: key, length as a varint, bytes.
    let wrap = |number: u8, inner: &[u8]| {
-      let mut out = vec![(number << 3) | 2, u8::try_from(inner.len()).unwrap_or(0)];
+      let mut out = vec![(number << 3) | 2];
+      let mut len = inner.len();
+      while len >= 0x80 {
+         out.push(u8::try_from(len & 0x7F).unwrap_or(0) | 0x80);
+         len >>= 7;
+      }
+      out.push(u8::try_from(len).unwrap_or(0));
       out.extend_from_slice(inner);
       out
    };
@@ -2008,19 +2328,25 @@ async fn set_status(status: &str) -> Result<(), ApiError> {
    Ok(())
 }
 
-/// The last length-delimited field `number` of protobuf `proto`.
-fn proto_bytes(mut proto: &[u8], number: u64) -> Option<&[u8]> {
-   fn varint(proto: &mut &[u8]) -> Option<u64> {
+/// Protobuf the plugin can't read: cut short, or with a wire type Discord's
+/// settings don't use (groups).
+struct BadProto;
+
+/// The last length-delimited field `number` of protobuf `proto`, if it has
+/// one. Mirrors the SDK's private reader behind `UserSettings`, which doesn't
+/// expose the status yet.
+fn proto_bytes(mut proto: &[u8], number: u64) -> Result<Option<&[u8]>, BadProto> {
+   fn varint(proto: &mut &[u8]) -> Result<u64, BadProto> {
       let mut value = 0u64;
       for shift in (0..64).step_by(7) {
-         let (&byte, rest) = proto.split_first()?;
+         let (&byte, rest) = proto.split_first().ok_or(BadProto)?;
          *proto = rest;
          value |= u64::from(byte & 0x7F) << shift;
          if byte < 0x80 {
-            return Some(value);
+            return Ok(value);
          }
       }
-      None
+      Err(BadProto)
    }
    let mut found = None;
    while !proto.is_empty() {
@@ -2029,20 +2355,33 @@ fn proto_bytes(mut proto: &[u8], number: u64) -> Option<&[u8]> {
          0 => {
             varint(&mut proto)?;
          },
-         1 => proto = proto.get(8..)?,
-         5 => proto = proto.get(4..)?,
+         1 => proto = proto.get(8..).ok_or(BadProto)?,
+         5 => proto = proto.get(4..).ok_or(BadProto)?,
          2 => {
-            let len = usize::try_from(varint(&mut proto)?).ok()?;
-            let (bytes, rest) = proto.split_at_checked(len)?;
+            let len = usize::try_from(varint(&mut proto)?).map_err(|_| BadProto)?;
+            let (bytes, rest) = proto.split_at_checked(len).ok_or(BadProto)?;
             proto = rest;
             if key >> 3 == number {
                found = Some(bytes);
             }
          },
-         _ => break,
+         _ => return Err(BadProto),
       }
    }
-   found
+   Ok(found)
+}
+
+/// The field at `path` (field numbers, outermost first) of protobuf `proto`,
+/// each an embedded message of the one before.
+fn proto_path<'a>(proto: &'a [u8], path: &[u64]) -> Result<Option<&'a [u8]>, BadProto> {
+   let mut at = Some(proto);
+   for &number in path {
+      match at {
+         Some(inner) => at = proto_bytes(inner, number)?,
+         None => break,
+      }
+   }
+   Ok(at)
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -4129,6 +4468,7 @@ impl Plugin for CustomGameActivity {
          sent: String::new(),
          frames: 0,
          hold: None,
+         picked: None,
          apply_gen: 0,
          applying: false,
          announce: false,
@@ -4137,6 +4477,12 @@ impl Plugin for CustomGameActivity {
          account: account_button(PAGE_TITLE),
          account_shown: PAGE_TITLE.to_owned(),
       }));
+      if storage::keys()
+         .iter()
+         .any(|key| key.starts_with(PENDING_SWITCH_KEY))
+      {
+         defer(0, 0);
+      }
       if let Some(id) = manual {
          look_up(id).await;
       }
@@ -4146,6 +4492,10 @@ impl Plugin for CustomGameActivity {
       refresh_account();
       fetch_box_art().await;
       Ok(())
+   }
+
+   async fn deferred(_tag: u32, _id: u64) {
+      recover_switch().await;
    }
 
    async fn setting_changed(key: String, value: Setting) {
@@ -4171,9 +4521,12 @@ impl Plugin for CustomGameActivity {
          return Verdict::Keep;
       }
       let mut out = rewrite(&d);
+      let status = Value::parse(&d)
+         .and_then(|payload| payload.get("status"))
+         .and_then(|status| status.text());
       let hold = with(|state| {
          state.frames += 1;
-         state.hold.clone()
+         state.held(status.as_deref())
       })
       .flatten();
       if let Some(hold) = hold {
