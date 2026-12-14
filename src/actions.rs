@@ -1,0 +1,614 @@
+//! What the menu's buttons, switches and boxes do.
+
+use crate::{
+   BAD_ID,
+   DEFER_APPLY,
+   DEFER_POSTERS,
+   DEFER_TIMER,
+   apply::apply_now,
+   banners::{
+      banner,
+      preview_active,
+      show_preview,
+   },
+   exports::sunbird::plugin::ui_handler::Event,
+   game::Game,
+   layout::{
+      PREDICTED,
+      RECENTS,
+   },
+   menu::{
+      ACCOUNT_BUTTON,
+      ACTIVITY_ART_SWITCH,
+      ART_SWITCH,
+      CardView,
+      ENABLED,
+      MANUAL_BUTTON,
+      MANUAL_INPUT,
+      PLATFORM_BASE,
+      PLAYED_BASE,
+      PREDICT_BASE,
+      REAL_GAMES,
+      RECENT_BASE,
+      REMOVE_OFFSET,
+      ROOT,
+      SEARCH_BUTTON,
+      SEARCH_INPUT,
+      TITLE_BUTTON,
+      TITLE_INPUT,
+      VIEW_SWITCH,
+      open,
+      refresh_page,
+      results_block,
+   },
+   platform::PLATFORMS,
+   presence::clip_name,
+   search::matches_for,
+   state::{
+      ACTIVITY_ART_KEY,
+      ACTIVITY_BOX_ART,
+      ACTIVITY_ICON,
+      ART_KEY,
+      ART_POSTER,
+      ART_SQUARE,
+      ENABLED_KEY,
+      MANUAL_KEY,
+      PLATFORM_KEY,
+      PLAYED_KEY,
+      Page,
+      REAL_FIRST_KEY,
+      RECENT_KEY,
+      SEARCHED_KEY,
+      Started,
+      State,
+      TITLE_KEY,
+      VIEW_GRID,
+      VIEW_KEY,
+      VIEW_LIST,
+      remember,
+      save,
+      save_bool,
+      save_games,
+      save_text,
+      with,
+   },
+   stores::{
+      detectable_games,
+      fetch_box_art,
+      fetch_portraits,
+      look_up,
+   },
+   strings::valid_id,
+   sunbird::plugin::{
+      host::{
+         defer,
+         now,
+         sleep,
+      },
+      log::{
+         Level,
+         write,
+      },
+      ui::{
+         Component,
+         Text,
+         TextStyle,
+         toast,
+      },
+   },
+   ui::{
+      results_box,
+      text,
+   },
+};
+
+/// How long typing must pause before the predictions update.
+const TYPING_PAUSE_MS: u32 = 250;
+
+/// The id of the game drawn at `at` on a recents shelf. Buttons resolve
+/// through what was drawn, not the live list, since "Games you played" can
+/// grow while the menu is open.
+fn drawn_id(state: &State, base: u32, at: usize) -> Option<String> {
+   let page = state.page.as_ref()?;
+   let drawn = if base == RECENT_BASE {
+      &page.drawn_recent
+   } else {
+      &page.drawn_played
+   };
+   drawn.get(at).cloned()
+}
+
+/// Takes a game off a recents list.
+fn forget(base: u32, at: usize) {
+   with(|state| {
+      let Some(id) = drawn_id(state, base, at) else {
+         return;
+      };
+      let (list, key) = if base == RECENT_BASE {
+         (&mut state.recent, RECENT_KEY)
+      } else {
+         (&mut state.played, PLAYED_KEY)
+      };
+      list.retain(|game| game.id != id);
+      save_games(key, list);
+   });
+   refresh_page();
+}
+
+/// The Activity art switch. Box art is fetched by `handle` after this, if
+/// it's needed; then the change is applied like any other.
+fn set_activity_art(box_art: bool) {
+   with(|state| state.config.box_art = box_art);
+   save_text(
+      ACTIVITY_ART_KEY,
+      if box_art {
+         ACTIVITY_BOX_ART
+      } else {
+         ACTIVITY_ICON
+      },
+   );
+   refresh_page();
+}
+
+fn set_view(grid: bool) {
+   with(|state| state.grid = grid);
+   save_text(VIEW_KEY, if grid { VIEW_GRID } else { VIEW_LIST });
+   refresh_page();
+}
+
+async fn set_art(posters: bool) {
+   with(|state| state.posters = posters);
+   save_text(ART_KEY, if posters { ART_POSTER } else { ART_SQUARE });
+   refresh_page();
+   if posters {
+      fetch_portraits().await;
+      refresh_page();
+   }
+}
+
+/// Redraws the predictions under the search box for what it holds now.
+fn predict() {
+   with(|state| {
+      let query = state
+         .page
+         .as_ref()
+         .map_or_default(|page| page.query.trim().to_lowercase());
+      let chosen = state.config.searched.id.clone();
+      let shown = match state.search.games.as_deref() {
+         Some(games) if query.chars().count() >= 2 => {
+            matches_for(games, &state.search.keys, &query)
+               .into_iter()
+               .take(PREDICTED)
+               .filter_map(|at| games.get(at).cloned())
+               .collect::<Vec<_>>()
+         },
+         _ => vec![],
+      };
+      let Some(page) = state.page.as_mut() else {
+         return;
+      };
+      for old in page.predicted.drain(..) {
+         page.predictions.remove(&old);
+      }
+      let note = if !shown.is_empty() || query.chars().count() < 2 {
+         None
+      } else if state.search.games.is_some() {
+         Some("No games match.")
+      } else if state.search.failed {
+         Some("Couldn't load Discord's game list. Press Search to try again.")
+      } else {
+         Some("Loading games…")
+      };
+      if let Some(note) = note
+         && let Ok(line) = text(note, TextStyle::Muted)
+         && let Ok(boxed) = results_box(&line, 0)
+      {
+         page.predictions.insert(&boxed, None);
+         page.predicted.push(boxed);
+      }
+      if !shown.is_empty() {
+         match results_block(&shown, &chosen) {
+            Ok(boxed) => {
+               page.predictions.insert(&boxed, None);
+               page.predicted.push(boxed);
+            },
+            Err(err) => write(Level::Warn, &format!("search results: {err}")),
+         }
+      }
+      page.shown = shown;
+   });
+}
+
+/// Makes `game` the shown game, remembers it, and says so.
+fn choose(game: &Game, detail: &str) {
+   let settings = with(|state| {
+      state.config.searched = game.stored();
+      state.looked_up = game.clone();
+      if remember(&mut state.recent, game) {
+         save_games(RECENT_KEY, &state.recent);
+      }
+      (state.config.platform.clone(), state.config.title.clone())
+   });
+   let Some((platform, title)) = settings else {
+      return;
+   };
+   save(SEARCHED_KEY, &game.to_json());
+   show_preview(game, detail, &platform, &title);
+   refresh_page();
+   predict();
+}
+
+/// The Search button and Enter: the next best match for what's typed.
+async fn search() {
+   let raw = with(|state| state.page.as_ref().map(|page| page.query.trim().to_owned()))
+      .flatten()
+      .unwrap_or_default();
+   let query = raw.to_lowercase();
+   if query.is_empty() {
+      banner(
+         "Nothing to search",
+         "Type a game name in the search box first.",
+         None,
+      );
+      return;
+   }
+   if let Err(err) = detectable_games(false).await {
+      banner(
+         "Search failed",
+         &format!("Couldn't load Discord's game list ({err})."),
+         None,
+      );
+      return;
+   }
+   let next = with(|state| {
+      let search = &mut state.search;
+      if search.query != query {
+         search.matches = matches_for(
+            search.games.as_deref().unwrap_or_default(),
+            &search.keys,
+            &query,
+         );
+         search.query = query;
+         search.index = 0;
+      } else if !search.matches.is_empty() {
+         search.index = (search.index + 1) % search.matches.len();
+      }
+      let games = search.games.as_ref()?;
+      let &at = search.matches.get(search.index)?;
+      Some((
+         games.get(at)?.clone(),
+         search.index + 1,
+         search.matches.len(),
+      ))
+   })
+   .flatten();
+   match next {
+      Some((game, number, total)) => choose(&game, &format!("Match {number} of {total}")),
+      None => {
+         banner(
+            "No matches",
+            &format!("No games found matching '{raw}'."),
+            None,
+         );
+      },
+   }
+}
+
+/// Typing in the search box: the predictions update once typing pauses.
+async fn typed(query: String) {
+   let start = with(|state| {
+      let page = state.page.as_mut()?;
+      page.query = query;
+      page.typed_at = now();
+      (!page.waiting).then(|| {
+         page.waiting = true;
+         page.generation
+      })
+   })
+   .flatten();
+   let Some(generation) = start else {
+      return;
+   };
+   if detectable_games(true).await.is_err() {
+      write(Level::Warn, "couldn't load the game list");
+   }
+   loop {
+      sleep(TYPING_PAUSE_MS).await;
+      let settled = with(|state| {
+         let page = state
+            .page
+            .as_mut()
+            .filter(|page| page.generation == generation)?;
+         let quiet = now().saturating_sub(page.typed_at) >= u64::from(TYPING_PAUSE_MS);
+         if quiet {
+            page.waiting = false;
+         }
+         Some(quiet)
+      })
+      .flatten();
+      match settled {
+         Some(true) => break,
+         Some(false) => {},
+         None => return,
+      }
+   }
+   predict();
+}
+
+async fn use_manual() {
+   let raw = with(|state| {
+      state
+         .page
+         .as_ref()
+         .map(|page| page.manual.trim().to_owned())
+   })
+   .flatten()
+   .unwrap_or_default();
+   if raw.is_empty() {
+      banner(
+         "No Game ID",
+         "Paste an Application ID in the box first.",
+         None,
+      );
+      return;
+   }
+   if !valid_id(&raw) {
+      banner("Invalid Game ID", BAD_ID, None);
+      return;
+   }
+   with(|state| {
+      state.config.manual.clone_from(&raw);
+      state.config.searched = Game::default();
+   });
+   save_text(MANUAL_KEY, &raw);
+   save(SEARCHED_KEY, &Game::default().to_json());
+   look_up(raw).await;
+   with(|state| {
+      let game = state.looked_up.clone();
+      if remember(&mut state.recent, &game) {
+         save_games(RECENT_KEY, &state.recent);
+      }
+   });
+   preview_active("Manual ID");
+   refresh_page();
+   fetch_posters_later();
+}
+
+/// Fetches the recents' posters on their own, so the change goes out to the
+/// profile without waiting for them (they don't change what friends see).
+fn fetch_posters_later() {
+   defer(DEFER_POSTERS, 0);
+}
+
+/// Makes the typed title the one shown.
+fn apply_title() {
+   let title = with(|state| {
+      let draft = clip_name(&state.page.as_ref()?.title_draft);
+      state.config.title.clone_from(&draft);
+      Some(draft)
+   })
+   .flatten();
+   if let Some(title) = &title {
+      save_text(TITLE_KEY, title);
+   }
+   let custom = with(|state| !state.config.title.trim().is_empty()).unwrap_or(false);
+   if !preview_active(if custom {
+      "Custom title"
+   } else {
+      "Official title"
+   }) {
+      banner(
+         "No game selected",
+         "Pick a game first, then apply your title.",
+         None,
+      );
+   }
+   refresh_page();
+}
+
+fn set_platform(at: usize) {
+   let Some(&(value, _)) = PLATFORMS.get(at) else {
+      return;
+   };
+   with(|state| value.clone_into(&mut state.config.platform));
+   save_text(PLATFORM_KEY, value);
+   refresh_page();
+   // Preview the new badge on the chosen game.
+   preview_active("");
+}
+
+/// The switch on the menu and the one in settings both land here. Sunbird
+/// keeps showing what the settings switch was last set to there, so after a
+/// flip on the menu the two can disagree until the settings one is touched.
+pub fn set_enabled(on: bool) {
+   with(|state| {
+      state.config.enabled = on;
+      // Turned off, the game stops showing: turned back on, its timer
+      // starts over instead of counting the time it was off.
+      if !on {
+         state.started = Started::default();
+         state.announce = true;
+      }
+   });
+   save_bool(ENABLED_KEY, on);
+   refresh_page();
+   if !on {
+      banner(
+         "Applying…",
+         "Shutting down the custom game activity service…",
+         None,
+      );
+   } else if !preview_active("Turned on") {
+      with(|state| state.announce = false);
+      banner("Custom game on", "Pick a game to show it.", None);
+   }
+}
+
+/// Opens the menu, loads what it shows, then keeps its timer ticking for as
+/// long as it stays open. A page still held from before is closed first:
+/// Sunbird keeps only the newest page's close callback, so if another page
+/// opened over ours we never hear it close, and refusing to reopen would
+/// leave the menu stuck until restart.
+pub async fn show_page() {
+   let Some((generation, stale)) = with(|state| {
+      state.pages += 1;
+      (state.pages, state.page.take())
+   }) else {
+      return;
+   };
+   // Dropped outside `with`: closing it may call back into the host.
+   drop(stale);
+   if let Err(err) = open(generation) {
+      write(Level::Warn, &format!("open page failed: {err}"));
+      toast("Couldn't open the menu on this Discord build.");
+      return;
+   }
+   // The game list names the recents, links them to Steam and feeds the
+   // predictions; then Steam's portrait art.
+   if detectable_games(true).await.is_ok() {
+      refresh_page();
+   }
+   fetch_portraits().await;
+   refresh_page();
+   // The apply and the timer run on their own, so neither waits for the
+   // other.
+   if fetch_box_art().await && presence_sent() {
+      defer(DEFER_APPLY, 0);
+   }
+   defer(DEFER_TIMER, generation);
+}
+
+/// Whether the client has sent a presence update since the plugin started.
+/// Before that, the first one carries every change anyway.
+pub fn presence_sent() -> bool {
+   with(|state| !state.client_d.is_empty()).unwrap_or(false)
+}
+
+/// How often the menu's elapsed timer is redrawn.
+const TIMER_TICK_MS: u32 = 1000;
+
+/// Keeps the menu's elapsed timer ticking while menu `generation` is open.
+pub async fn tick_timer(generation: u64) {
+   loop {
+      sleep(TIMER_TICK_MS).await;
+      let alive = with(|state| {
+         let view = CardView::of(state);
+         let page = state
+            .page
+            .as_ref()
+            .filter(|page| page.generation == generation)?;
+         if let Some(timer) = &page.timer {
+            let _ = timer.update(&Component::Text(Text {
+               value: view.time(),
+               style: TextStyle::Body,
+               color: Some(view.time_color()),
+            }));
+         }
+         Some(())
+      })
+      .flatten();
+      if alive.is_none() {
+         return;
+      }
+   }
+}
+
+/// The game a recents button stands for.
+fn recent_at(base: u32, at: usize) -> Option<Game> {
+   with(|state| {
+      let id = drawn_id(state, base, at)?;
+      let list = if base == RECENT_BASE {
+         &state.recent
+      } else {
+         &state.played
+      };
+      list
+         .iter()
+         .find(|game| game.id == id)
+         .map(|game| state.known(game))
+   })
+   .flatten()
+}
+
+/// Runs `f` on the open menu, if there is one.
+fn with_page(f: impl FnOnce(&mut Page)) {
+   with(|state| state.page.as_mut().map(f));
+}
+
+/// Which of the `len` buttons tagged from `base` on `tag` is, if any.
+fn slot(tag: u32, base: u32, len: usize) -> Option<usize> {
+   let at = tag.checked_sub(base)? as usize;
+   (at < len).then_some(at)
+}
+
+/// What a press, toggle or typing on the menu does.
+pub async fn handle(tag: u32, event: Event) {
+   match (tag, event) {
+      (ROOT, Event::Dismissed) => {
+         // Dropped outside `with`, like in `show_page`.
+         let page = with(|state| state.page.take()).flatten();
+         drop(page);
+      },
+      (ACCOUNT_BUTTON, Event::Press) => show_page().await,
+      (ENABLED, Event::Toggled(on)) => set_enabled(on),
+      (REAL_GAMES, Event::Toggled(on)) => {
+         with(|state| state.config.real_first = on);
+         save_bool(REAL_FIRST_KEY, on);
+         refresh_page();
+      },
+      (SEARCH_INPUT, Event::Input(text)) => typed(text).await,
+      (SEARCH_INPUT, Event::Submit(text)) => {
+         with_page(|page| page.query = text);
+         search().await;
+      },
+      (SEARCH_BUTTON, Event::Press) => search().await,
+      (MANUAL_INPUT, Event::Input(text)) => with_page(|page| page.manual = text),
+      (MANUAL_INPUT, Event::Submit(text)) => {
+         with_page(|page| page.manual = text);
+         use_manual().await;
+      },
+      (MANUAL_BUTTON, Event::Press) => use_manual().await,
+      // The title only takes effect on Apply or Enter, not as it's typed.
+      (TITLE_INPUT, Event::Input(text)) => with_page(|page| page.title_draft = text),
+      (TITLE_INPUT, Event::Submit(text)) => {
+         with_page(|page| page.title_draft = text);
+         apply_title();
+      },
+      (TITLE_BUTTON, Event::Press) => apply_title(),
+      (VIEW_SWITCH, Event::Input(value)) => set_view(value != VIEW_LIST),
+      (ART_SWITCH, Event::Input(value)) => set_art(value != ART_SQUARE).await,
+      (ACTIVITY_ART_SWITCH, Event::Input(value)) => set_activity_art(value != ACTIVITY_ICON),
+      (tag, Event::Press) => pressed(tag),
+      _ => {},
+   }
+   // A new game, badge or on/off may need box art. Already-known art costs
+   // nothing, so this runs after every event.
+   fetch_box_art().await;
+   // Then, if what friends see is now out of date, update it.
+   apply_now().await;
+}
+
+/// A press on one of the menu's numbered buttons: a platform, a prediction,
+/// or a recent game's Load or Remove.
+fn pressed(tag: u32) {
+   if let Some(at) = slot(tag, PLATFORM_BASE, PLATFORMS.len()) {
+      set_platform(at);
+   } else if let Some(at) = slot(tag, PREDICT_BASE, PREDICTED) {
+      let picked = with(|state| state.page.as_ref()?.shown.get(at).cloned()).flatten();
+      if let Some(game) = picked {
+         choose(&game, "From search");
+         fetch_posters_later();
+      }
+   } else {
+      for (base, detail) in [
+         (RECENT_BASE, "From your recents"),
+         (PLAYED_BASE, "A game you played"),
+      ] {
+         if let Some(at) = slot(tag, base + REMOVE_OFFSET, RECENTS) {
+            forget(base, at);
+         } else if let Some(game) = slot(tag, base, RECENTS).and_then(|at| recent_at(base, at)) {
+            choose(&game, detail);
+         }
+      }
+   }
+}

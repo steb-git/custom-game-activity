@@ -1,0 +1,1210 @@
+//! The menu page: its tags, the settings that open it, the now playing card,
+//! Status Details, the sections, the recents, and the account bar button.
+
+use sunbird_sdk::Slot;
+
+use crate::{
+   ABOUT_TEXT,
+   AUTHOR,
+   PAGE_TITLE,
+   REPO,
+   TESTED_DISCORD,
+   WORKS_ON,
+   banners::shown_name,
+   game::Game,
+   icons::{
+      CLOCK,
+      GAMEPAD,
+      ID_CARD,
+      INFO,
+      JOYSTICK,
+      MONITOR,
+      PEN,
+      PICTURE,
+      POWER,
+      SEARCH,
+      icon,
+      platform_icon,
+      shrink,
+   },
+   layout::{
+      CARD_ART,
+      GREEN,
+      GREY,
+      LIVE_PANE,
+      LIVE_X,
+      PIECE_PX,
+      POSTER_H,
+      POSTER_W,
+      PREDICTED,
+      PREDICTION_ART,
+      PREVIEW_PILL,
+      RECENTS,
+      RED,
+      STATUS_LABEL_W,
+      STATUS_PANE,
+      STATUS_X,
+      TILE_TEXT_H,
+      TOP_FRAME_TALL,
+      YELLOW,
+      result_name,
+      result_rows,
+   },
+   platform::{
+      PLATFORMS,
+      platform_color,
+      platform_name,
+      playing_line,
+   },
+   state::{
+      ACTIVITY_BOX_ART,
+      ACTIVITY_ICON,
+      ART_POSTER,
+      ART_SQUARE,
+      Config,
+      ENABLED_KEY,
+      OPEN_KEY,
+      Page,
+      State,
+      VIEW_GRID,
+      VIEW_LIST,
+      with,
+   },
+   stores::BoxArt,
+   strings::elapsed,
+   sunbird::plugin::{
+      host::now,
+      log::{
+         Level,
+         write,
+      },
+      settings::{
+         Kind,
+         Spec,
+         SwitchSpec,
+         define,
+      },
+      types::Icon,
+      ui::{
+         Align,
+         ButtonStyle,
+         Component,
+         InputStyle,
+         Mounted,
+         Node,
+         Scroll,
+         Select,
+         SelectEntry,
+         Space,
+         Stack,
+         TextStyle,
+         Toggle,
+         mount,
+         open_page,
+      },
+   },
+   ui::{
+      Paint,
+      Piece,
+      RESULT_GAP,
+      aligned_column,
+      badge,
+      button,
+      button_component,
+      colored,
+      column,
+      field_row,
+      frame_piece,
+      framed,
+      framed_split,
+      glyph,
+      input,
+      node,
+      pane,
+      picture,
+      results_box,
+      row,
+      rule,
+      section,
+      spacer,
+      swap_child,
+      switch_block,
+      text,
+      unstretched,
+   },
+};
+
+// ---------------------------------------------------------------------------
+// Node tags
+// ---------------------------------------------------------------------------
+
+pub const ROOT: u32 = 1;
+pub const ENABLED: u32 = 2;
+pub const SEARCH_INPUT: u32 = 3;
+pub const SEARCH_BUTTON: u32 = 4;
+pub const MANUAL_INPUT: u32 = 5;
+pub const MANUAL_BUTTON: u32 = 6;
+pub const TITLE_INPUT: u32 = 7;
+pub const TITLE_BUTTON: u32 = 8;
+pub const REAL_GAMES: u32 = 9;
+// 10 is free.
+/// The account bar button that opens the menu.
+pub const ACCOUNT_BUTTON: u32 = 11;
+/// The recents' Grid / List switch, or its two buttons where Discord has no
+/// segmented control.
+pub const VIEW_SWITCH: u32 = 12;
+/// Square art (Discord's icons) or posters (Steam's portrait art).
+pub const ART_SWITCH: u32 = 13;
+/// What the activity itself shows: the game's icon or its store box art.
+pub const ACTIVITY_ART_SWITCH: u32 = 14;
+/// One per entry of [`PLATFORMS`].
+pub const PLATFORM_BASE: u32 = 20;
+/// One per prediction under the search box.
+pub const PREDICT_BASE: u32 = 40;
+/// Load buttons: one per recent custom game, then one per recent game
+/// actually played. Remove buttons follow at `REMOVE_OFFSET` past them.
+pub const RECENT_BASE: u32 = 60;
+pub const PLAYED_BASE: u32 = 80;
+pub const REMOVE_OFFSET: u32 = 100;
+/// How many games a grid row holds.
+const GRID_COLUMNS: u8 = 5;
+/// Text, icons and rows nothing listens to.
+pub const STATIC: u32 = 1000;
+
+// The numbered ranges above must not run into each other.
+const _: () = assert!(
+   PLATFORM_BASE as usize + PLATFORMS.len() <= PREDICT_BASE as usize
+      && PREDICT_BASE as usize + PREDICTED <= RECENT_BASE as usize
+      && RECENT_BASE as usize + RECENTS <= PLAYED_BASE as usize
+      && PLAYED_BASE as usize + RECENTS <= (RECENT_BASE + REMOVE_OFFSET) as usize
+      && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= STATIC as usize
+);
+
+/// Which row of Status Details a [`StatusLine`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+   Status,
+   Source,
+   Platform,
+   Title,
+   Art,
+   Priority,
+}
+
+/// One row of Status Details: icon, label, value and the value's colour, if
+/// any.
+pub struct StatusLine {
+   pub detail: Detail,
+   icon:       Icon,
+   label:      &'static str,
+   pub value:  String,
+   color:      Option<u32>,
+}
+
+impl StatusLine {
+   const fn new(detail: Detail, icon: Icon, label: &'static str, value: String) -> Self {
+      Self {
+         detail,
+         icon,
+         label,
+         value,
+         color: None,
+      }
+   }
+}
+
+/// What's active, for the Status Details pane.
+pub fn status_lines(state: &State) -> Vec<StatusLine> {
+   let config = &state.config;
+   let source = state
+      .active_game()
+      .map_or("Nothing picked", |game| state.source_label(&game));
+   let title = config.title.trim();
+   // Which picture the activity carries: the box art only goes with console
+   // and device badges, once found and taken by Discord.
+   let active = config.active_id().filter(|_| config.wants_box_art());
+   let found = active.map(|id| state.box_art.get(id));
+   let failed = active.is_some_and(|id| state.art_tries.get(id).is_some_and(|tried| tried.failed));
+   let art = match found {
+      Some(Some(Some(BoxArt { asset: Some(_), .. }))) => "Box art",
+      // Found, but Discord didn't take it.
+      Some(Some(Some(_))) => "Icon (art refused)",
+      Some(Some(None)) => "Icon (no box art)",
+      // A lookup failed (it's tried again a minute later).
+      Some(None) if failed => "Icon (art failed)",
+      // Not looked up yet: it's looked up while the plugin is on.
+      Some(None) if config.enabled => "Looking for art…",
+      // No game, the icon was chosen, a badge that shows the app icon, or
+      // turned off before it was looked up.
+      None | Some(None) => "Game icon",
+   };
+   let (status, color) = if state.applying || state.announce {
+      ("Applying…".to_owned(), YELLOW)
+   } else if let Some(failure) = &state.apply_error {
+      // Just the code: the value column is narrow. The card says why.
+      (failure.code.clone(), RED)
+   } else if config.enabled {
+      ("On".to_owned(), GREEN)
+   } else {
+      ("Off".to_owned(), GREY)
+   };
+   vec![
+      StatusLine {
+         color: Some(color),
+         ..StatusLine::new(Detail::Status, icon(POWER), "Status", status)
+      },
+      StatusLine::new(Detail::Source, icon(SEARCH), "Source", source.to_owned()),
+      StatusLine::new(
+         Detail::Platform,
+         shrink(platform_icon(&config.platform)),
+         "Platform",
+         platform_name(&config.platform).unwrap_or("None").to_owned(),
+      ),
+      StatusLine::new(
+         Detail::Title,
+         icon(PEN),
+         "Title",
+         if title.is_empty() {
+            "Official name".to_owned()
+         } else {
+            format!("“{title}”")
+         },
+      ),
+      StatusLine::new(Detail::Art, icon(PICTURE), "Activity Art", art.to_owned()),
+      StatusLine::new(
+         Detail::Priority,
+         icon(GAMEPAD),
+         "Status Priority",
+         if config.real_first {
+            "Real games first"
+         } else {
+            "Custom game first"
+         }
+         .to_owned(),
+      ),
+   ]
+}
+
+/// The status lines as a small table: icon and grey label, a faint vertical
+/// line, then the value. Every row is 20px (an icon's height) with no gap,
+/// so the line's pieces meet into one unbroken line down the table.
+fn status_grid(lines: &[StatusLine]) -> Result<Node, String> {
+   // Start-aligned, not stretched: each row keeps its own width, so the
+   // label cell's blank holds it to exactly STATUS_LABEL_W.
+   let table = aligned_column(Space::None, Align::Start)?;
+   for line in lines {
+      let cells = row(Space::None)?;
+      // The label column, held to one width so the line runs straight.
+      let name_cell = column(Space::None)?;
+      name_cell.insert(&spacer(STATUS_LABEL_W, 0)?, None);
+      let name = row(Space::Sm)?;
+      name.insert(&node(STATIC, &Component::Icon(line.icon.clone()))?, None);
+      name.insert(&text(line.label, TextStyle::Muted)?, None);
+      name_cell.insert(&name, None);
+      cells.insert(&name_cell, None);
+      cells.insert(&frame_piece(Piece::Down, Paint::Faint)?, None);
+      cells.insert(&spacer(6, 0)?, None);
+      cells.insert(&colored(&line.value, TextStyle::Body, line.color)?, None);
+      table.insert(&cells, None);
+   }
+   Ok(table)
+}
+
+/// The platforms in one line, sharing the width equally: each an 80px
+/// square around its logo (the most that fits ten across) with its name
+/// under it. The selected one's square is outlined at full strength and its
+/// name is the highlighted button; the rest are faint squares with plain
+/// buttons. (Sunbird draws icons only in its grey and has no coloured
+/// outline, so the platform's colour shows on the card's badge instead.)
+fn platform_grid(platform: &str) -> Result<Node, String> {
+   let line = node(
+      STATIC,
+      &Component::Scroll(Scroll {
+         max_height: None,
+         columns:    u8::try_from(PLATFORMS.len()).unwrap_or(u8::MAX),
+      }),
+   )?;
+   for (at, (value, label)) in (0u32..).zip(PLATFORMS) {
+      let cell = aligned_column(Space::Sm, Align::Center)?;
+      let logo = node(STATIC, &Component::Icon(platform_icon(value)))?;
+      let picked = value == platform;
+      let paint = if picked { Paint::Strong } else { Paint::Faint };
+      cell.insert(&framed(&logo, 4, 2, Align::Center, paint)?, None);
+      // Every name is the same kind of button, the selected one highlighted.
+      cell.insert(
+         &node(
+            PLATFORM_BASE + at,
+            &button_component(label, None, ButtonStyle::Secondary, picked),
+         )?,
+         None,
+      );
+      line.insert(&cell, None);
+   }
+   Ok(line)
+}
+
+const ENABLED_LABEL: &str = "Show my custom game";
+const REAL_GAMES_LABEL: &str = "Let real games take over";
+
+// ---------------------------------------------------------------------------
+// Settings: the switch, and the way into the menu
+// ---------------------------------------------------------------------------
+
+pub fn define_settings(config: &Config) {
+   define(&[
+      Spec {
+         key:         ENABLED_KEY.to_owned(),
+         title:       ENABLED_LABEL.to_owned(),
+         description: Some(
+            "Changes show by themselves. If one doesn't, set your status to Idle once, then \
+             switch back. If you flip the switch in the menu, this one may still show the old \
+             position; the menu's switch is always right."
+               .to_owned(),
+         ),
+         kind:        Kind::Switch(SwitchSpec {
+            default: config.enabled,
+            holds:   None,
+         }),
+      },
+      Spec {
+         key:         OPEN_KEY.to_owned(),
+         title:       "Open menu".to_owned(),
+         description: Some(format!(
+            "Pick a game, a platform badge and a title. Also in the account bar at the bottom \
+             left (tested on Discord {TESTED_DISCORD}; on other versions that button may not \
+             show, so use this one)."
+         )),
+         kind:        Kind::Button(Some(icon(JOYSTICK))),
+      },
+   ]);
+}
+
+// ---------------------------------------------------------------------------
+// The menu
+// ---------------------------------------------------------------------------
+
+/// What the "now playing" card draws, like the activity card on a profile.
+pub struct CardView {
+   enabled:  bool,
+   game:     Option<Game>,
+   platform: String,
+   title:    String,
+   since:    Option<u64>,
+   /// The store box art the activity shows with this badge, if found.
+   box_art:  Option<String>,
+   /// A change is on its way to the profile.
+   applying: bool,
+   /// Why the last change couldn't be shown (see [`State::apply_error`]).
+   failed:   Option<String>,
+}
+
+impl CardView {
+   pub fn of(state: &State) -> Self {
+      let game = state.active_game().map(|game| state.known(&game));
+      let since = game
+         .as_ref()
+         .filter(|game| state.started.id == game.id)
+         .map(|_| state.started.at);
+      Self {
+         enabled: state.config.enabled,
+         game,
+         platform: state.config.platform.clone(),
+         title: state.config.title.clone(),
+         since,
+         box_art: state.box_art().map(|art| art.url.clone()),
+         applying: state.applying || state.announce,
+         failed: state
+            .apply_error
+            .as_ref()
+            .map(|failure| failure.reason.clone()),
+      }
+   }
+
+   /// The timer line's colour: yellow while applying, red after a failed
+   /// change, else green.
+   pub const fn time_color(&self) -> u32 {
+      if self.applying {
+         YELLOW
+      } else if self.failed.is_some() {
+         RED
+      } else if !self.enabled {
+         GREY
+      } else {
+         GREEN
+      }
+   }
+
+   /// The timer line: "Applying…" while a change goes out, "Failed: <why>"
+   /// after one that couldn't be shown, "Off" while turned off, else the
+   /// elapsed time (or how it starts showing).
+   pub fn time(&self) -> String {
+      if self.applying {
+         return "Applying…".to_owned();
+      }
+      if let Some(reason) = &self.failed {
+         return format!("Failed: {reason}");
+      }
+      if !self.enabled {
+         return "Off".to_owned();
+      }
+      self.since.map_or_else(
+         || "Showing in a moment".to_owned(),
+         |since| elapsed(now().saturating_sub(since)),
+      )
+   }
+
+   /// The card's rows, and the timer text to keep ticking.
+   fn parts(&self) -> Result<(Vec<Node>, Option<Node>), String> {
+      let Some(game) = &self.game else {
+         return Ok((
+            vec![
+               text("No game selected", TextStyle::Heading)?,
+               text(
+                  "Search for a game below, or pick one from your recents.",
+                  TextStyle::Muted,
+               )?,
+            ],
+            None,
+         ));
+      };
+
+      // "Playing on Xbox" and its icon, or why it isn't showing.
+      let header = row(Space::Xs)?;
+      if self.enabled {
+         // Discord's own font, at the size the logo beside it is drawn.
+         header.insert(&text(&playing_line(&self.platform), TextStyle::Body)?, None);
+         header.insert(
+            &node(
+               STATIC,
+               &Component::Icon(shrink(platform_icon(&self.platform))),
+            )?,
+            None,
+         );
+      } else {
+         header.insert(
+            &text("Turned off · not showing on your profile", TextStyle::Muted)?,
+            None,
+         );
+      }
+
+      let body = row(Space::Md)?;
+      if let Some(url) = self.box_art.clone().or_else(|| game.icon_url()) {
+         body.insert(&picture(url, CARD_ART, CARD_ART)?, None);
+      }
+      let info = column(Space::Xs)?;
+      info.insert(
+         &text(&shown_name(game, &self.title), TextStyle::Heading)?,
+         None,
+      );
+      let clock = row(Space::Xs)?;
+      clock.insert(&glyph(GAMEPAD)?, None);
+      let timer = colored(&self.time(), TextStyle::Body, Some(self.time_color()))?;
+      clock.insert(&timer, None);
+      info.insert(&clock, None);
+      if !self.title.trim().is_empty() && !game.name.is_empty() {
+         info.insert(
+            &text(&format!("Custom title for {}", game.name), TextStyle::Muted)?,
+            None,
+         );
+      }
+      body.insert(&info, None);
+
+      let tags = row(Space::Sm)?;
+      if let Some(name) = platform_name(&self.platform) {
+         tags.insert(&badge(name, platform_color(&self.platform))?, None);
+      }
+      tags.insert(&text(&format!("ID {}", game.id), TextStyle::Muted)?, None);
+
+      Ok((vec![header, body, tags], Some(timer)))
+   }
+}
+
+/// The titles above the top frame, each starting on its rectangle's left
+/// line: "Live Activity [PREVIEW]" on the page margin (like "Show my custom
+/// game"), "Status Details" on the divider (in the middle of its piece).
+fn frame_titles() -> Result<Node, String> {
+   let live_title = row(Space::Sm)?;
+   live_title.insert(&text("Live Activity", TextStyle::Heading)?, None);
+   live_title.insert(&badge("PREVIEW", PREVIEW_PILL)?, None);
+   let titles = row(Space::None)?;
+   let first = aligned_column(Space::None, Align::Start)?;
+   // The live pane, its side piece, and the divider piece's half up to its
+   // line.
+   first.insert(
+      &spacer(PIECE_PX * LIVE_PANE + PIECE_PX + PIECE_PX / 2, 0)?,
+      None,
+   );
+   first.insert(&live_title, None);
+   titles.insert(&first, None);
+   titles.insert(&text("Status Details", TextStyle::Heading)?, None);
+   unstretched(&titles)
+}
+
+/// "Game": the search box and button, the Layout and Art switches, then the
+/// predictions and the recents, which are filled on refresh (returned too).
+fn game_section(grid: bool, posters: bool) -> Result<(Node, Node, Node), String> {
+   let game = section("GAME")?;
+   game.insert(
+      &field_row(
+         &input(
+            SEARCH_INPUT,
+            "",
+            "Search games, e.g. Halo or Minecraft",
+            InputStyle::Search,
+         )?,
+         &button(SEARCH_BUTTON, "Search", SEARCH, ButtonStyle::Primary)?,
+      )?,
+      None,
+   );
+   game.insert(&options_row(grid, posters)?, None);
+   let predictions = column(Space::Xs)?;
+   game.insert(&predictions, None);
+   let recents = column(Space::Md)?;
+   game.insert(&recents, None);
+   Ok((game, predictions, recents))
+}
+
+/// "Or use an Application ID": its box, holding `manual`, and Use ID.
+fn manual_section(manual: &str) -> Result<Node, String> {
+   let block = section("OR USE AN APPLICATION ID")?;
+   block.insert(
+      &field_row(
+         // Grand Theft Auto VI's ID in Discord's detectable games list.
+         &input(
+            MANUAL_INPUT,
+            manual,
+            "Example: 1445160676522856458",
+            InputStyle::Plain,
+         )?,
+         &button(MANUAL_BUTTON, "Use ID", ID_CARD, ButtonStyle::Secondary)?,
+      )?,
+      None,
+   );
+   Ok(block)
+}
+
+/// "Custom title": its box, holding `title`, and Apply.
+fn title_section(title: &str) -> Result<Node, String> {
+   let block = section("CUSTOM TITLE")?;
+   block.insert(
+      &field_row(
+         &input(
+            TITLE_INPUT,
+            title,
+            "Leave blank for the official name",
+            InputStyle::Plain,
+         )?,
+         &button(TITLE_BUTTON, "Apply", PEN, ButtonStyle::Secondary)?,
+      )?,
+      None,
+   );
+   Ok(block)
+}
+
+/// Where the plugin works and what it was tested on, at the page's foot, one
+/// short line each (a long one runs off the page).
+fn support_lines() -> Result<Node, String> {
+   let lines = column(Space::Xs)?;
+   let tested = format!("Tested on Sunbird v0.8.2 and Discord {TESTED_DISCORD}.");
+   for (path, note) in [(MONITOR, WORKS_ON), (INFO, tested.as_str())] {
+      let line = row(Space::Sm)?;
+      line.insert(&glyph(path)?, None);
+      line.insert(&text(note, TextStyle::Muted)?, None);
+      lines.insert(&line, None);
+   }
+   Ok(lines)
+}
+
+/// About: the plugin's name, version and author, what it does, and where its
+/// code lives.
+fn about_section() -> Result<Node, String> {
+   let about = column(Space::Sm)?;
+   let heading = row(Space::Xs)?;
+   heading.insert(&glyph(INFO)?, None);
+   heading.insert(&text("ABOUT", TextStyle::Label)?, None);
+   about.insert(&heading, None);
+   about.insert(
+      &text(
+         &format!(
+            "{PAGE_TITLE} · v{} Rust edition · by {AUTHOR}",
+            env!("CARGO_PKG_VERSION")
+         ),
+         TextStyle::Body,
+      )?,
+      None,
+   );
+   about.insert(&text(ABOUT_TEXT, TextStyle::Muted)?, None);
+   about.insert(&text(REPO, TextStyle::Muted)?, None);
+   Ok(about)
+}
+
+/// What the menu is built from, read from the state at once.
+#[expect(
+   clippy::struct_excessive_bools,
+   reason = "a copy of independent settings"
+)]
+struct MenuSnapshot {
+   view:       CardView,
+   lines:      Vec<StatusLine>,
+   enabled:    bool,
+   manual:     String,
+   platform:   String,
+   title:      String,
+   real_first: bool,
+   grid:       bool,
+   posters:    bool,
+   box_art:    bool,
+}
+
+impl MenuSnapshot {
+   fn of(state: &State) -> Self {
+      let config = &state.config;
+      Self {
+         view:       CardView::of(state),
+         lines:      status_lines(state),
+         enabled:    config.enabled,
+         manual:     config.manual.clone(),
+         platform:   config.platform.clone(),
+         title:      config.title.clone(),
+         real_first: config.real_first,
+         grid:       state.grid,
+         posters:    state.posters,
+         box_art:    config.box_art,
+      }
+   }
+}
+
+/// The top of the menu and the nodes in it that change.
+struct NowPlaying {
+   block:          Node,
+   card:           Node,
+   parts:          Vec<Node>,
+   timer:          Option<Node>,
+   status:         Node,
+   status_grid:    Node,
+   enabled_switch: Node,
+}
+
+/// Now playing: one frame split in two, the live preview on the left and
+/// what's active on the right, then the main switch and the Activity art
+/// switch. Both panes' contents are swapped on refresh; the frame stays.
+fn now_playing(menu: &MenuSnapshot) -> Result<NowPlaying, String> {
+   let block = column(Space::Sm)?;
+   let card = column(Space::Sm)?;
+   let (parts, timer) = menu.view.parts()?;
+   for part in &parts {
+      card.insert(part, None);
+   }
+   let status = column(Space::None)?;
+   let status_grid = status_grid(&menu.lines)?;
+   status.insert(&status_grid, None);
+   block.insert(&frame_titles()?, None);
+   block.insert(
+      &framed_split(
+         &[
+            (pane(&card, LIVE_X - PIECE_PX)?, LIVE_PANE),
+            (pane(&status, STATUS_X)?, STATUS_PANE),
+         ],
+         TOP_FRAME_TALL,
+         Paint::Faint,
+      )?,
+      None,
+   );
+   let (switch, enabled_switch) = switch_block(
+      ENABLED,
+      ENABLED_LABEL,
+      menu.enabled,
+      "Turn it off to go back to your normal activity.",
+   )?;
+   block.insert(&switch, None);
+   // Near the preview, since it changes the art the card shows.
+   block.insert(&activity_art_row(menu.box_art)?, None);
+   Ok(NowPlaying {
+      block,
+      card,
+      parts,
+      timer,
+      status,
+      status_grid,
+      enabled_switch,
+   })
+}
+
+/// Builds the menu, opens it, and keeps the nodes that change in a [`Page`].
+pub fn open(generation: u64) -> Result<(), String> {
+   let menu = with(|state| MenuSnapshot::of(state)).ok_or("not started")?;
+
+   let root = node(
+      ROOT,
+      &Component::Column(Stack {
+         gap:   Space::Lg,
+         align: Align::Stretch,
+         wrap:  false,
+      }),
+   )?;
+
+   let top = now_playing(&menu)?;
+   root.insert(&top.block, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+
+   let (game, predictions, recents) = game_section(menu.grid, menu.posters)?;
+   root.insert(&game, None);
+   root.insert(&manual_section(&menu.manual)?, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+
+   // Display: the badge, the title, real games
+   let display = section("PLATFORM BADGE")?;
+   // The grid is rebuilt on refresh, so the outline follows the pick.
+   let platform_area = column(Space::None)?;
+   let grid = platform_grid(&menu.platform)?;
+   platform_area.insert(&grid, None);
+   display.insert(&platform_area, None);
+   root.insert(&display, None);
+   root.insert(&title_section(&menu.title)?, None);
+   let (block, real_switch) = switch_block(
+      REAL_GAMES,
+      REAL_GAMES_LABEL,
+      menu.real_first,
+      "When Discord detects a game you're actually playing, show that instead.",
+   )?;
+   root.insert(&block, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+
+   // About, then where it works at the very foot
+   root.insert(&about_section()?, None);
+   root.insert(&node(STATIC, &Component::Divider)?, None);
+   root.insert(&support_lines()?, None);
+
+   let mounted = open_page(PAGE_TITLE, &root).map_err(|err| err.name().to_owned())?;
+   with(|state| {
+      state.page = Some(Page {
+         _mounted: mounted,
+         _root: root,
+         generation,
+         card: top.card,
+         parts: top.parts,
+         timer: top.timer,
+         status: top.status,
+         status_grid: Some(top.status_grid),
+         enabled_switch: top.enabled_switch,
+         real_switch,
+         drawn_recent: vec![],
+         drawn_played: vec![],
+         title_draft: menu.title,
+         predictions,
+         predicted: vec![],
+         recents,
+         recent: vec![],
+         platform_area,
+         platform_grid: Some(grid),
+         query: String::new(),
+         manual: menu.manual,
+         typed_at: 0,
+         waiting: false,
+         shown: vec![],
+      });
+   });
+   refresh_page();
+   Ok(())
+}
+
+/// Redraws the card, the platform buttons and the recents.
+pub fn refresh_page() {
+   refresh_account();
+   with(|state| {
+      let view = CardView::of(state);
+      let lines = status_lines(state);
+      let (enabled, real_first) = (state.config.enabled, state.config.real_first);
+      let platform = state.config.platform.clone();
+      let recent = state
+         .recent
+         .iter()
+         .map(|game| state.known(game))
+         .collect::<Vec<_>>();
+      let played = state
+         .played
+         .iter()
+         .map(|game| state.known(game))
+         .collect::<Vec<_>>();
+      let posters = |games: &[Game]| {
+         games
+            .iter()
+            .map(|game| (game.clone(), state.poster(game)))
+            .collect::<Vec<_>>()
+      };
+      let (recent, played) = (posters(&recent), posters(&played));
+      let grid = state.grid;
+      let Some(page) = state.page.as_mut() else {
+         return;
+      };
+
+      // Built before the old parts go, so a failure leaves the card as it was.
+      match view.parts() {
+         Ok((parts, timer)) => {
+            for old in page.parts.drain(..) {
+               page.card.remove(&old);
+            }
+            for part in &parts {
+               page.card.insert(part, None);
+            }
+            page.parts = parts;
+            page.timer = timer;
+         },
+         Err(err) => write(Level::Warn, &format!("card: {err}")),
+      }
+
+      for (switch, label, on) in [
+         (&page.enabled_switch, ENABLED_LABEL, enabled),
+         (&page.real_switch, REAL_GAMES_LABEL, real_first),
+      ] {
+         let toggle = Component::Toggle(Toggle {
+            label: label.to_owned(),
+            on,
+         });
+         if let Err(err) = switch.update(&toggle) {
+            write(Level::Warn, &format!("{label}: {}", err.name()));
+         }
+      }
+
+      if let Ok(fresh) = status_grid(&lines) {
+         swap_child(&page.status, &mut page.status_grid, fresh);
+      }
+      if let Ok(fresh) = platform_grid(&platform) {
+         swap_child(&page.platform_area, &mut page.platform_grid, fresh);
+      }
+
+      for old in page.recent.drain(..) {
+         page.recents.remove(&old);
+      }
+      page.drawn_recent = recent.iter().map(|(game, _)| game.id.clone()).collect();
+      page.drawn_played = played.iter().map(|(game, _)| game.id.clone()).collect();
+      if (!recent.is_empty() || !played.is_empty())
+         && let Ok(label) = text("RECENTS", TextStyle::Label)
+      {
+         page.recents.insert(&label, None);
+         page.recent.push(label);
+      }
+      for (label, base, games) in [
+         ("Your custom games", RECENT_BASE, &recent),
+         ("Games you played", PLAYED_BASE, &played),
+      ] {
+         if games.is_empty() {
+            continue;
+         }
+         let Ok(block) = shelf(label, base, games, grid) else {
+            continue;
+         };
+         page.recents.insert(&block, None);
+         page.recent.push(block);
+      }
+   });
+}
+
+/// A two-way switch: Discord's segmented control, or its dropdown on a build
+/// without one. Picking sends `input` with the value.
+fn two_way(tag: u32, options: [(&str, &str); 2], picked: &str) -> Result<Node, String> {
+   let select = Select {
+      entries:  options
+         .iter()
+         .map(|(value, label)| {
+            SelectEntry {
+               value: (*value).to_owned(),
+               label: (*label).to_owned(),
+            }
+         })
+         .collect(),
+      selected: Some(picked.to_owned()),
+   };
+   Node::create_segmented(tag, &select)
+      .or_else(|_| Node::create_select(tag, &select))
+      .map_err(|err| err.name().to_owned())
+}
+
+/// "Layout: Grid | List" and "Art: Square | Poster", under the search box.
+fn options_row(grid: bool, posters: bool) -> Result<Node, String> {
+   let line = row(Space::Lg)?;
+   for (label, control) in [
+      (
+         "Layout",
+         two_way(
+            VIEW_SWITCH,
+            [(VIEW_GRID, "Grid"), (VIEW_LIST, "List")],
+            if grid { VIEW_GRID } else { VIEW_LIST },
+         )?,
+      ),
+      (
+         "Art",
+         two_way(
+            ART_SWITCH,
+            [(ART_SQUARE, "Square"), (ART_POSTER, "Poster")],
+            if posters { ART_POSTER } else { ART_SQUARE },
+         )?,
+      ),
+   ] {
+      let option = row(Space::Sm)?;
+      option.insert(&text(label, TextStyle::Muted)?, None);
+      option.insert(&control, None);
+      line.insert(&option, None);
+   }
+   Ok(line)
+}
+
+/// "Activity art: Game icon | Box art", right under the preview: what the
+/// activity itself shows (the recents' Art switch only changes the menu).
+/// The note sits on its own line, so the switch keeps its natural width
+/// instead of being squeezed (its labels wrapped beside a long note).
+fn activity_art_row(box_art: bool) -> Result<Node, String> {
+   let block = column(Space::Xs)?;
+   let line = row(Space::Sm)?;
+   line.insert(&text("Activity art", TextStyle::Muted)?, None);
+   line.insert(
+      &two_way(
+         ACTIVITY_ART_SWITCH,
+         // Non-breaking spaces: Discord's segmented control wraps a label at
+         // its space ("Game" / "icon" on two lines), and has no width option.
+         [
+            (ACTIVITY_ICON, "Game\u{a0}icon"),
+            (ACTIVITY_BOX_ART, "Box\u{a0}art"),
+         ],
+         if box_art {
+            ACTIVITY_BOX_ART
+         } else {
+            ACTIVITY_ICON
+         },
+      )?,
+      None,
+   );
+   block.insert(&unstretched(&line)?, None);
+   block.insert(
+      &text(
+         "Box art shows with any platform badge except None and Desktop, for games on the Xbox \
+          Store.",
+         TextStyle::Muted,
+      )?,
+      None,
+   );
+   Ok(block)
+}
+
+/// One game in a grid: its art, its full name, then its buttons.
+fn tile(game: &Game, art: Option<&(String, bool)>, buttons: &[Node]) -> Result<Node, String> {
+   let item = aligned_column(Space::Xs, Align::Center)?;
+   if let Some((url, portrait)) = art {
+      let height = if *portrait { POSTER_H } else { POSTER_W };
+      item.insert(&picture(url.clone(), POSTER_W, height)?, None);
+   }
+   item.insert(&text(game.display_name(), TextStyle::Body)?, None);
+   let line = row(Space::Xs)?;
+   for button in buttons {
+      line.insert(button, None);
+   }
+   item.insert(&line, None);
+   Ok(item)
+}
+
+/// `tiles` side by side, [`GRID_COLUMNS`] to a row, with a vertical rule
+/// between neighbours. A scroll with columns lays its children out that way,
+/// since a column on its own takes the full width; each tile sits in a row
+/// with its rule so the rule keeps its own narrow width. The last row is
+/// filled so its games keep the same width.
+fn grid_of(tiles: &[Node], height: u32) -> Result<Node, String> {
+   let grid = node(
+      STATIC,
+      &Component::Scroll(Scroll {
+         max_height: None,
+         columns:    GRID_COLUMNS,
+      }),
+   )?;
+   let columns = usize::from(GRID_COLUMNS);
+   let filler = (columns - tiles.len() % columns) % columns;
+   for (at, tile) in tiles.iter().enumerate() {
+      let cell = column(Space::None)?;
+      let line = row(Space::Sm)?;
+      line.insert(tile, None);
+      let last_in_row = at % columns == columns - 1 || at + 1 == tiles.len();
+      if !last_in_row {
+         line.insert(&rule(height, Paint::Faint)?, None);
+      }
+      cell.insert(&line, None);
+      grid.insert(&cell, None);
+   }
+   for _ in 0..filler {
+      grid.insert(&column(Space::Xs)?, None);
+   }
+   Ok(grid)
+}
+
+/// One recents group: as a grid, posters side by side with the name and the
+/// Load / Remove buttons under each; as a list, one game per row with its
+/// buttons after its name.
+fn shelf(
+   label: &str,
+   base: u32,
+   games: &[(Game, Option<(String, bool)>)],
+   grid: bool,
+) -> Result<Node, String> {
+   let block = column(Space::Sm)?;
+   let heading = row(Space::Xs)?;
+   heading.insert(&glyph(CLOCK)?, None);
+   heading.insert(&text(label, TextStyle::Body)?, None);
+   block.insert(&heading, None);
+
+   let load = |at: u32| {
+      node(
+         base + at,
+         &button_component("Load", None, ButtonStyle::Primary, false),
+      )
+   };
+   let remove = |at: u32| {
+      node(
+         base + REMOVE_OFFSET + at,
+         &button_component("Remove", None, ButtonStyle::Secondary, false),
+      )
+   };
+
+   if grid {
+      let mut tiles = Vec::with_capacity(games.len());
+      for (at, (game, poster)) in (0u32..).zip(games) {
+         tiles.push(tile(game, poster.as_ref(), &[load(at)?, remove(at)?])?);
+      }
+      // The art, the name and the buttons under it.
+      let tallest = games
+         .iter()
+         .map(|(_, poster)| {
+            if poster.as_ref().is_some_and(|(_, portrait)| *portrait) {
+               POSTER_H
+            } else {
+               POSTER_W
+            }
+         })
+         .max()
+         .unwrap_or(POSTER_W);
+      block.insert(&grid_of(&tiles, tallest + TILE_TEXT_H)?, None);
+   } else {
+      let list = column(Space::Sm)?;
+      for (at, (game, poster)) in (0u32..).zip(games) {
+         let line = row(Space::Md)?;
+         if let Some((url, portrait)) = poster {
+            let height = if *portrait {
+               PREDICTION_ART * 3 / 2
+            } else {
+               PREDICTION_ART
+            };
+            line.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
+         }
+         let info = column(Space::Xs)?;
+         info.insert(&text(game.display_name(), TextStyle::Body)?, None);
+         info.insert(&text(&format!("ID {}", game.id), TextStyle::Muted)?, None);
+         line.insert(&info, None);
+         line.insert(&load(at)?, None);
+         line.insert(&remove(at)?, None);
+         list.insert(&line, None);
+      }
+      block.insert(&list, None);
+   }
+   Ok(block)
+}
+
+/// The search results in their box: compact chips (small square art and the
+/// name as a button), side by side over as many rows as they need, in a
+/// rounded box like a search bar's dropdown. They look nothing like the
+/// recents' poster tiles, so the two don't mix.
+pub fn results_block(shown: &[Game], chosen: &str) -> Result<Node, String> {
+   let names = shown
+      .iter()
+      .map(|game| result_name(&game.name))
+      .collect::<Vec<_>>();
+   let layout = result_rows(&names);
+   let chips = aligned_column(RESULT_GAP, Align::Start)?;
+   let mut results = (0u32..).zip(shown.iter().zip(&names));
+   for &count in &layout {
+      let line = row(RESULT_GAP)?;
+      for (at, (game, name)) in results.by_ref().take(count) {
+         let chip = row(Space::Xs)?;
+         if let Some(url) = game.icon_url() {
+            chip.insert(&picture(url, PREDICTION_ART, PREDICTION_ART)?, None);
+         }
+         let picked = game.id == chosen;
+         chip.insert(
+            &node(
+               PREDICT_BASE + at,
+               &button_component(name, None, ButtonStyle::Pill, picked),
+            )?,
+            None,
+         );
+         line.insert(&chip, None);
+      }
+      chips.insert(&line, None);
+   }
+   let block = column(Space::Sm)?;
+   block.insert(&text("SEARCH RESULTS", TextStyle::Label)?, None);
+   block.insert(&chips, None);
+   results_box(&block, u32::try_from(layout.len()).unwrap_or(0))
+}
+
+/// The account-bar button's label, which Sunbird shows as its tooltip: on or
+/// off, and what's being shown and how it was picked.
+fn account_label(state: &State) -> String {
+   let config = &state.config;
+   if !config.enabled {
+      return format!("{PAGE_TITLE}: Off");
+   }
+   let Some(game) = state.active_game() else {
+      return format!("{PAGE_TITLE}: On · No game picked");
+   };
+   let method = state.source_label(&game);
+   let mut label = format!(
+      "{PAGE_TITLE}: On · {} · {method}",
+      shown_name(&state.known(&game), &config.title)
+   );
+   if !config.title.trim().is_empty() {
+      label.push_str(" · Custom title");
+   }
+   if let Some(platform) = platform_name(&config.platform) {
+      label.push_str(" · ");
+      label.push_str(platform);
+   }
+   if config.real_first {
+      label.push_str(" · Real games take over");
+   }
+   label
+}
+
+/// Brings the account-bar button's tooltip up to date. Sunbird builds the
+/// tooltip when the button goes up, so a new label alone may not reach it:
+/// when the status changes, the button is put up again with the new one.
+pub fn refresh_account() {
+   let Some((label, old)) = with(|state| {
+      let label = account_label(state);
+      if label == state.account_shown || state.account.is_none() {
+         return None;
+      }
+      state.account_shown.clone_from(&label);
+      Some((label, state.account.take()))
+   })
+   .flatten() else {
+      return;
+   };
+   // Taken down and put up outside `with`: both call into the host.
+   drop(old);
+   let fresh = account_button(&label);
+   with(|state| state.account = fresh);
+}
+
+pub fn account_button(label: &str) -> Option<(Node, Mounted)> {
+   let button = node(
+      ACCOUNT_BUTTON,
+      &button_component(label, Some(JOYSTICK), ButtonStyle::Icon, false),
+   )
+   .ok()?;
+   match mount(Slot::AccountActions.name(), &button) {
+      Ok(mounted) => Some((button, mounted)),
+      Err(err) => {
+         write(
+            Level::Info,
+            &format!("no account bar button: {}", err.name()),
+         );
+         None
+      },
+   }
+}

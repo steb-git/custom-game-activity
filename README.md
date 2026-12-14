@@ -209,7 +209,7 @@ The plugin doesn't ship any game art of its own. Everything you see is loaded fr
 
 ## Building it yourself
 
-The Rust source lives right here in the repo (`src/lib.rs`). To build it you'll need:
+The Rust source lives right here in the repo (`src/`). To build it you'll need:
 
 - [rustup](https://rustup.rs). The exact nightly toolchain is pinned in `rust-toolchain.toml` and installs itself on the first build.
 - Sunbird's `plugin-pack`, from the same SDK revision:
@@ -225,6 +225,8 @@ Then run:
 ```
 
 The finished plugin lands in `dist/custom-game-activity.wasm`, ready for <kbd>+File</kbd>.
+
+To run the unit tests (search, protobuf and the other parts that don't call Sunbird), use `.\build.ps1 -Test`. It needs only rustup.
 
 ---
 ## Credits

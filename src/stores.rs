@@ -1,0 +1,604 @@
+//! Game data from outside the plugin: Discord's detectable list and /rpc,
+//! the Xbox Store, Steam, and Discord's external assets for box art.
+
+use std::collections::BTreeMap;
+
+use crate::{
+   banners::banner,
+   game::{
+      Game,
+      Listing,
+      XboxItem,
+   },
+   menu::refresh_page,
+   search::SearchKey,
+   state::{
+      SEARCHED_KEY,
+      field,
+      save,
+      with,
+   },
+   strings::{
+      quote,
+      safe,
+      url_encode,
+      valid_id,
+   },
+   sunbird::plugin::{
+      discord_write::{
+         Write as ApiWrite,
+         WriteMethod,
+         send as api_send,
+      },
+      host::{
+         now,
+         sleep,
+      },
+      http::{
+         FetchError,
+         Method,
+         Request,
+         fetch,
+      },
+      json::Value,
+      log::{
+         Level,
+         write,
+      },
+   },
+};
+
+/// A game's store box art: its address, and the `mp:` asset key Discord gave
+/// it (`None` until Discord has taken it, or if it refused).
+#[derive(Clone)]
+pub struct BoxArt {
+   pub url:   String,
+   pub asset: Option<String>,
+}
+
+/// A box art lookup for one game: when it started (ms), and whether it
+/// failed (a network error, or Discord refusing the art).
+#[derive(Clone, Copy)]
+pub struct ArtAttempt {
+   at:         u64,
+   pub failed: bool,
+}
+
+/// How long a box art lookup that's running or failed holds off the next
+/// one for the same game. Lookups start after every menu event, each
+/// keystroke too, so without this a slow or failing one would be repeated
+/// on every key.
+const ART_RETRY_MS: u64 = 60_000;
+
+/// At most this many store IDs are kept per game (a big series can list
+/// several, for its editions and bundles).
+const MAX_STORE_IDS: usize = 12;
+
+/// A GET for JSON from a public address. Errors are a few words a banner can
+/// show; the details go to the log.
+async fn get_json(url: String) -> Result<Value, String> {
+   let response = fetch(Request {
+      method: Method::Get,
+      url,
+      headers: vec![],
+      body: None,
+   })
+   .await
+   .map_err(|err| {
+      write(Level::Debug, &format!("fetch: {err:?}"));
+      match err {
+         FetchError::BadUrl => "bad address",
+         FetchError::Timeout => "the request timed out",
+         FetchError::TooLarge => "the reply was too large",
+         FetchError::Network(_) => "couldn't connect",
+      }
+      .to_owned()
+   })?;
+   if response.status >= 400 {
+      return Err(format!("HTTP {}", response.status));
+   }
+   Value::parse(&String::from_utf8_lossy(&response.body))
+      .ok_or_else(|| "Unexpected response".to_owned())
+}
+
+/// Discord's public API, for the endpoints that need no account: they go
+/// through plain `http`, not the user's session.
+const PUBLIC_API: &str = "https://discord.com/api/v10";
+
+/// How long quiet loads wait after the game list failed to download.
+const LIST_RETRY_MS: u64 = 60_000;
+/// How often a load looks whether the download already under way has ended.
+const DOWNLOAD_POLL_MS: u32 = 200;
+
+/// What `detectable_games` does after looking at the state.
+enum Load {
+   /// Nothing to download: the list is there, or it failed a moment ago.
+   Done(Result<(), String>),
+   Download,
+}
+
+/// Discord's list of detectable games, downloaded once. `quiet` skips the
+/// "Searching…" banner, for the download the menu starts on its own.
+pub async fn detectable_games(quiet: bool) -> Result<(), String> {
+   // Already on its way: wait for that download instead of starting another.
+   while with(|state| state.search.loading).unwrap_or(false) {
+      sleep(DOWNLOAD_POLL_MS).await;
+   }
+   let load = with(|state| {
+      let search = &mut state.search;
+      if search.games.is_some() {
+         return Load::Done(Ok(()));
+      }
+      // Typing retries on every pause: after a failure, only the Search
+      // button (not quiet) tries again straight away.
+      if quiet && search.failed && now().saturating_sub(search.failed_at) < LIST_RETRY_MS {
+         return Load::Done(Err("Discord's game list failed to load".to_owned()));
+      }
+      search.loading = true;
+      search.failed = false;
+      Load::Download
+   })
+   .unwrap_or(Load::Done(Ok(())));
+   if let Load::Done(result) = load {
+      return result;
+   }
+   if !quiet {
+      banner(
+         "Searching…",
+         "Downloading Discord's game database (first search only)…",
+         None,
+      );
+   }
+   let games = get_json(format!("{PUBLIC_API}/applications/detectable"))
+      .await
+      .and_then(|list| detectable_list(&list));
+   // Every failure (no answer, or one with no games) holds off quiet retries.
+   with(|state| {
+      state.search.loading = false;
+      state.search.failed = games.is_err();
+      if games.is_err() {
+         state.search.failed_at = now();
+      }
+   });
+   let games = games?;
+   // Prepared once here, not on every keystroke.
+   let keys = games.iter().map(|game| SearchKey::of(&game.name)).collect();
+   with(|state| {
+      state.search.keys = keys;
+      state.search.games = Some(games);
+   });
+   Ok(())
+}
+
+/// The games of Discord's detectable list, with only what the plugin uses
+/// (the full objects take several MB).
+fn detectable_list(list: &Value) -> Result<Vec<Game>, String> {
+   let games = list
+      .items()
+      .iter()
+      .filter_map(|item| {
+         // The detectable list calls the icon `icon_hash`; /rpc calls it
+         // `icon`.
+         let mut icon = field(item, "icon_hash");
+         if icon.is_empty() {
+            icon = field(item, "icon");
+         }
+         let skus = item
+            .get("third_party_skus")
+            .map_or_default(|skus| skus.items());
+         // Every ID a store has for the game; which one is the game itself
+         // is decided later from the store's titles.
+         let ids = |distributor: &str| {
+            skus
+               .iter()
+               .filter(|sku| field(sku, "distributor") == distributor)
+               .map(|sku| field(sku, "id"))
+               .filter(|id| safe(id))
+               .take(MAX_STORE_IDS)
+               .collect::<Vec<_>>()
+         };
+         // Steam app IDs go into a JSON request as numbers, so only real
+         // ones are kept, written plainly ("0123" isn't a JSON number).
+         let steam = ids("steam")
+            .iter()
+            .filter_map(|id| id.parse::<u32>().ok().filter(|&n| n > 0))
+            .map(|n| n.to_string())
+            .collect();
+         let game = Game {
+            id: field(item, "id"),
+            name: field(item, "name"),
+            icon,
+            steam,
+            // Upper case, like the catalog's ProductId they're matched to.
+            xbox: ids("xbox")
+               .iter()
+               .map(|id| id.to_ascii_uppercase())
+               .collect(),
+         };
+         (valid_id(&game.id) && !game.name.is_empty()).then_some(game)
+      })
+      .collect::<Vec<_>>();
+   if games.is_empty() {
+      return Err("Unexpected detectable response".to_owned());
+   }
+   Ok(games)
+}
+
+/// The game's name and icon from Discord's /rpc endpoint, if it answers.
+async fn rpc_game(id: &str) -> Option<Game> {
+   let data = match get_json(format!("{PUBLIC_API}/applications/{id}/rpc")).await {
+      Ok(data) => data,
+      Err(err) => {
+         write(Level::Warn, &format!("game {id}: {err}"));
+         return None;
+      },
+   };
+   Some(Game {
+      id: id.to_owned(),
+      name: field(&data, "name"),
+      icon: field(&data, "icon"),
+      ..Game::default()
+   })
+}
+
+/// Finds a manual ID's name and icon, in the downloaded list or from Discord.
+pub async fn look_up(id: String) {
+   let known = with(|state| {
+      // A lookup that found no name is tried again.
+      if state.looked_up.id == id && !state.looked_up.name.is_empty() {
+         return Some(state.looked_up.clone());
+      }
+      state
+         .search
+         .games
+         .as_ref()
+         .and_then(|games| games.iter().find(|game| game.id == id))
+         .cloned()
+   })
+   .flatten();
+   let game = match known {
+      Some(game) => game,
+      None => {
+         rpc_game(&id).await.unwrap_or_else(|| {
+            Game {
+               id,
+               ..Game::default()
+            }
+         })
+      },
+   };
+   with(|state| state.looked_up = game);
+}
+
+/// Picks saved by the plugin's 1.13.0 to 1.13.2 have no icon: fetch it once
+/// and save it.
+pub async fn backfill_icon(id: String) {
+   let Some(found) = rpc_game(&id).await else {
+      return;
+   };
+   if found.icon.is_empty() {
+      return;
+   }
+   let updated = with(|state| {
+      (state.config.searched.id == id).then(|| {
+         state.config.searched.icon = found.icon;
+         state.config.searched.clone()
+      })
+   })
+   .flatten();
+   if let Some(game) = updated {
+      save(SEARCHED_KEY, &game.to_json());
+      refresh_page();
+   }
+}
+
+/// Fetches Steam's portrait art for the recents that don't have it yet.
+pub async fn fetch_portraits() {
+   let games = with(|state| {
+      state
+         .recent
+         .iter()
+         .chain(&state.played)
+         .map(|game| state.known(game))
+         .collect::<Vec<_>>()
+   })
+   .unwrap_or_default();
+   fetch_portraits_for(&games).await;
+}
+
+/// Fetches the posters for `games` that don't have them yet: the Xbox
+/// Store's first, then Steam's, in one request to Steam's store API, for
+/// the games the Xbox Store has no poster for. Does nothing while square
+/// art is chosen.
+async fn fetch_portraits_for(games: &[Game]) {
+   let go =
+      with(|state| state.posters && now().saturating_sub(state.posters_failed_at) >= ART_RETRY_MS);
+   if go != Some(true) {
+      return;
+   }
+   let failed = || with(|state| state.posters_failed_at = now());
+   let xbox = games
+      .iter()
+      .flat_map(|game| game.xbox.iter().cloned())
+      .collect::<Vec<_>>();
+   if let Err(err) = fetch_xbox(&xbox).await {
+      write(Level::Warn, &format!("Xbox posters: {err}"));
+      // Steam may still have posters for these games.
+      failed();
+   }
+   let wanted = with(|state| {
+      // Every Steam ID of every game without an Xbox poster: which one is
+      // the game is decided from Steam's titles when it's drawn.
+      let mut ids = games
+         .iter()
+         .filter(|game| state.xbox_art(game, true).is_none())
+         .flat_map(|game| game.steam.iter().cloned())
+         .filter(|steam| !state.portraits.contains_key(steam))
+         .collect::<Vec<_>>();
+      ids.sort();
+      ids.dedup();
+      ids
+   })
+   .unwrap_or_default();
+   if wanted.is_empty() {
+      return;
+   }
+   let ids = wanted
+      .iter()
+      .map(|id| format!(r#"{{"appid":{id}}}"#))
+      .collect::<Vec<_>>()
+      .join(",");
+   let input = format!(r#"{{"ids":[{ids}],{STEAM_REQUEST}}}"#);
+   let url = format!("{STEAM_ITEMS}?input_json={}", url_encode(&input));
+   // On a failed request nothing is recorded, so it's asked again later
+   // instead of being taken as "Steam has no art".
+   let data = match get_json(url).await {
+      Ok(data) => data,
+      Err(err) => {
+         write(Level::Warn, &format!("Steam posters: {err}"));
+         failed();
+         return;
+      },
+   };
+   let items = data
+      .get("response")
+      .and_then(|r| r.get("store_items"))
+      .map_or_default(|i| i.items());
+   let mut found = BTreeMap::new();
+   for item in items {
+      let Some(assets) = item.get("assets") else {
+         continue;
+      };
+      let format = field(&assets, "asset_url_format");
+      let capsule = field(&assets, "library_capsule");
+      // A path under Steam's asset host, like "steam/apps/730/${FILENAME}?t=…"
+      // (the query is Steam's own cache key).
+      let usable = format.contains("${FILENAME}")
+         && !capsule.is_empty()
+         && ![&format, &capsule]
+            .iter()
+            .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'));
+      if usable {
+         found.insert(field(&item, "appid"), Listing {
+            title: field(&item, "name"),
+            // Steam's item type: 0 is a game; 4 is DLC.
+            game:  item.get("type").and_then(|t| t.integer()).unwrap_or(0) == 0,
+            art:   format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &capsule)),
+         });
+      }
+   }
+   with(|state| {
+      for id in wanted {
+         let listing = found.remove(&id);
+         state.portraits.insert(id, listing);
+      }
+   });
+}
+
+/// Steam's store API, and what's asked of it besides the app IDs.
+const STEAM_ITEMS: &str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/";
+const STEAM_REQUEST: &str = concat!(
+   r#""context":{"language":"english","country_code":"US"},"#,
+   r#""data_request":{"include_assets":true}"#
+);
+/// Where Steam's store art is served from.
+const STEAM_ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_assets";
+/// The Xbox Store's product catalog.
+const XBOX_CATALOG: &str = "https://displaycatalog.mp.microsoft.com/v7.0/products";
+
+/// Product IDs per catalog request. The catalog takes more, but this keeps
+/// the address short.
+const XBOX_BATCH: usize = 50;
+
+/// Looks up the Xbox Store products `skus` not looked up yet, in batches,
+/// and keeps their titles, kinds and pictures (square box art, the same art
+/// the `PlayStation` Store uses for most games, and the tall poster). Which
+/// product is the game itself is decided from the titles when the art is
+/// used ([`crate::state::State::xbox_art`]). A failed batch is asked again next
+/// time.
+async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
+   let mut wanted = with(|state| {
+      skus
+         .iter()
+         .filter(|sku| !state.xbox.contains_key(*sku))
+         .cloned()
+         .collect::<Vec<_>>()
+   })
+   .unwrap_or_default();
+   wanted.sort();
+   wanted.dedup();
+   for batch in wanted.chunks(XBOX_BATCH) {
+      let data = get_json(format!(
+         "{XBOX_CATALOG}?bigIds={}&market=US&languages=en-us",
+         batch.join(",")
+      ))
+      .await?;
+      let mut found = BTreeMap::new();
+      for product in data.get("Products").map_or_default(|p| p.items()) {
+         let Some(props) = product
+            .get("LocalizedProperties")
+            .and_then(|p| p.items().into_iter().next())
+         else {
+            continue;
+         };
+         let images = props.get("Images").map_or_default(|images| images.items());
+         let image = |purpose: &str, size: &str| {
+            images
+               .iter()
+               .filter(|image| field(image, "ImagePurpose") == purpose)
+               .map(|image| field(image, "Uri"))
+               .find(|uri| {
+                  uri.starts_with("//store-images.s-microsoft.com/") && !uri.contains(['?', '#'])
+               })
+               .map_or_default(|uri| format!("https:{uri}?{size}"))
+         };
+         found.insert(
+            field(&product, "ProductId").to_ascii_uppercase(),
+            XboxItem {
+               title:   field(&props, "ProductTitle"),
+               game:    field(&product, "ProductKind") == "Game",
+               // Plenty for Discord's 120px activity art, and the 80x120
+               // posters.
+               box_art: image("BoxArt", "w=512&h=512"),
+               // Twice the recents' 80x120 tile, for sharp HiDPI screens;
+               // quality 80 keeps it about a quarter of the 300x450 size.
+               poster:  image("Poster", "w=160&h=240&q=80"),
+            },
+         );
+      }
+      with(|state| {
+         for sku in batch {
+            state.xbox.insert(sku.clone(), found.remove(sku));
+         }
+      });
+   }
+   Ok(())
+}
+
+/// Has Discord take `url` as an external asset of application `app`, so an
+/// activity can show it: activities only take `mp:` keys, not plain URLs.
+async fn external_asset(app: &str, url: &str) -> Option<String> {
+   let response = api_send(ApiWrite {
+      method: WriteMethod::Post,
+      path:   format!("/applications/{app}/external-assets"),
+      body:   Some(format!(r#"{{"urls":[{}]}}"#, quote(url))),
+   })
+   .await;
+   let response = match response {
+      Ok(response) if response.status < 400 => response,
+      Ok(response) => {
+         write(
+            Level::Warn,
+            &format!("external-assets: HTTP {}", response.status),
+         );
+         return None;
+      },
+      Err(err) => {
+         write(Level::Warn, &format!("external-assets: {err:?}"));
+         return None;
+      },
+   };
+   let path = Value::parse(&response.body)
+      .and_then(|data| {
+         data
+            .items()
+            .first()
+            .map(|item| field(item, "external_asset_path"))
+      })
+      .unwrap_or_default();
+   if path.is_empty() {
+      write(Level::Warn, "external-assets: unexpected reply");
+      return None;
+   }
+   Some(format!("mp:{path}"))
+}
+
+/// Finds the active game's box art and has Discord take it, when the badge is
+/// one that shows box art. A game is looked up once; a lookup that's still
+/// running or failed (network, or Discord refusing the art) holds off the
+/// next for [`ART_RETRY_MS`], since this runs after every menu event.
+/// Returns whether it found art Discord took, which the profile doesn't
+/// show until the next update.
+pub async fn fetch_box_art() -> bool {
+   let wanted = with(|state| {
+      let config = &state.config;
+      if !config.enabled || !config.wants_box_art() {
+         return None;
+      }
+      let game = state.known(&state.active_game()?);
+      if matches!(
+         state.box_art.get(&game.id),
+         Some(None | Some(BoxArt { asset: Some(_), .. }))
+      ) || !valid_id(&game.id)
+      {
+         return None;
+      }
+      let now = now();
+      if state
+         .art_tries
+         .get(&game.id)
+         .is_some_and(|tried| now.saturating_sub(tried.at) < ART_RETRY_MS)
+      {
+         return None;
+      }
+      // Marked before the first request, so the next keystroke's call
+      // doesn't start a second lookup while this one runs.
+      state.art_tries.insert(game.id.clone(), ArtAttempt {
+         at:     now,
+         failed: false,
+      });
+      Some(game)
+   })
+   .flatten();
+   let Some(game) = wanted else {
+      return false;
+   };
+   let found = box_art_for(game.clone()).await;
+   let taken = matches!(&found, Ok(Some(BoxArt { asset: Some(_), .. })));
+   with(|state| {
+      match found {
+         Ok(art) => {
+            let refused = art.as_ref().is_some_and(|art| art.asset.is_none());
+            state.box_art.insert(game.id.clone(), art);
+            if !refused {
+               state.art_tries.remove(&game.id);
+               return;
+            }
+         },
+         Err(err) => write(Level::Warn, &format!("box art: {err}")),
+      }
+      if let Some(tried) = state.art_tries.get_mut(&game.id) {
+         tried.failed = true;
+      }
+   });
+   refresh_page();
+   taken
+}
+
+/// The box art for `game` and Discord's key for it: `Ok(None)` when the
+/// stores have none, `Err` when a request failed.
+async fn box_art_for(mut game: Game) -> Result<Option<BoxArt>, String> {
+   if game.xbox.is_empty() {
+      // The game list is what links a game to the Xbox Store.
+      detectable_games(true).await?;
+      game = with(|state| state.known(&game)).unwrap_or(game);
+      if game.xbox.is_empty() {
+         return Ok(None);
+      }
+   }
+   // Art found before but refused by Discord: only Discord is asked again.
+   let known = with(|state| state.box_art.get(&game.id).cloned().flatten()).flatten();
+   let url = if let Some(art) = known {
+      art.url
+   } else {
+      fetch_xbox(&game.xbox).await?;
+      // Matched by the official name, not a custom title, to find the
+      // standard edition rather than an Ultimate one or a DLC pack.
+      let Some(url) = with(|state| state.xbox_art(&game, false)).flatten() else {
+         return Ok(None);
+      };
+      url
+   };
+   let asset = external_asset(&game.id, &url).await;
+   Ok(Some(BoxArt { url, asset }))
+}

@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Builds the plugin into dist\custom-game-activity.wasm.
+  Builds the plugin into dist\custom-game-activity.wasm, or runs its unit
+  tests with -Test.
 
 .DESCRIPTION
   Needs plugin-pack (from the same Sunbird rev as Cargo.toml) and wasm-opt
@@ -17,11 +18,58 @@
 
 .PARAMETER WasmOpt
   A folder holding wasm-opt.exe, added to PATH for this build.
+
+.PARAMETER Test
+  Runs the unit tests on this computer instead of building; needs only
+  rustup. They cover the modules that don't call the host (search, protobuf,
+  text helpers and the like): the rest needs the SDK's bindings, which only
+  build for wasm. The same workspace is set up outside this folder, so
+  .cargo\config.toml's wasm target and build-std stay out of it.
 #>
 [CmdletBinding()]
-param([string]$WasmOpt = "")
+param([string]$WasmOpt = "", [switch]$Test)
 
 $ErrorActionPreference = "Stop"
+$root = $PSScriptRoot
+
+# Sets up the workspace in $pack: Cargo.toml, split into the crate's part and
+# its release profile (which only counts in a workspace's manifest).
+function Write-Workspace([string]$pack) {
+  $crate = Join-Path $pack "custom-game-activity"
+  New-Item -ItemType Directory -Force $crate | Out-Null
+  $manifest = (Get-Content -Raw (Join-Path $root "Cargo.toml")) -replace "`r`n", "`n"
+  $at = $manifest.IndexOf("[profile.release]")
+  if ($at -lt 0) { throw "Cargo.toml has no [profile.release]" }
+  # The crate's modules sit beside lib.rs, so cargo finds them from this path.
+  $lib = (Join-Path $root "src\lib.rs") -replace "\\", "/"
+  $member = $manifest.Substring(0, $at).Replace("[lib]", "[lib]`npath = `"$lib`"")
+  $workspace = "[workspace]`nmembers  = [ `"custom-game-activity`" ]`nresolver = `"3`"`n`n" + $manifest.Substring($at)
+  [IO.File]::WriteAllText((Join-Path $crate "Cargo.toml"), $member)
+  [IO.File]::WriteAllText((Join-Path $pack "Cargo.toml"), $workspace)
+  Copy-Item (Join-Path $root "Cargo.lock") (Join-Path $pack "Cargo.lock") -Force
+  return $crate
+}
+
+if ($Test) {
+  # Outside this folder rustup doesn't see rust-toolchain.toml either, so the
+  # pinned nightly is named.
+  $toolchain = Get-Content -Raw (Join-Path $root "rust-toolchain.toml")
+  if ($toolchain -notmatch 'channel\s*=\s*"([^"]+)"') { throw "rust-toolchain.toml has no channel" }
+  $channel = $Matches[1]
+  $pack = Join-Path ([IO.Path]::GetTempPath()) "custom-game-activity-test"
+  Write-Workspace $pack | Out-Null
+  $env:CARGO_TARGET_DIR = Join-Path $root "target\host"
+  Push-Location $pack
+  try {
+    & cargo "+$channel" test --locked
+    if ($LASTEXITCODE -ne 0) { throw "cargo test failed (exit $LASTEXITCODE)" }
+  } finally {
+    Pop-Location
+    Remove-Item Env:CARGO_TARGET_DIR
+  }
+  return
+}
+
 if ($WasmOpt) { $env:Path = "$WasmOpt;$env:Path" }
 
 foreach ($tool in "plugin-pack", "wasm-opt") {
@@ -30,22 +78,8 @@ foreach ($tool in "plugin-pack", "wasm-opt") {
   }
 }
 
-$root = $PSScriptRoot
 $pack = Join-Path $root "target\pack"
-$crate = Join-Path $pack "custom-game-activity"
-New-Item -ItemType Directory -Force $crate | Out-Null
-
-# Cargo.toml, split into the crate's part and its release profile (which
-# only counts in a workspace's manifest).
-$manifest = (Get-Content -Raw (Join-Path $root "Cargo.toml")) -replace "`r`n", "`n"
-$at = $manifest.IndexOf("[profile.release]")
-if ($at -lt 0) { throw "Cargo.toml has no [profile.release]" }
-$lib = (Join-Path $root "src\lib.rs") -replace "\\", "/"
-$member = $manifest.Substring(0, $at).Replace("[lib]", "[lib]`npath = `"$lib`"")
-$workspace = "[workspace]`nmembers  = [ `"custom-game-activity`" ]`nresolver = `"3`"`n`n" + $manifest.Substring($at)
-[IO.File]::WriteAllText((Join-Path $crate "Cargo.toml"), $member)
-[IO.File]::WriteAllText((Join-Path $pack "Cargo.toml"), $workspace)
-Copy-Item (Join-Path $root "Cargo.lock") (Join-Path $pack "Cargo.lock") -Force
+$crate = Write-Workspace $pack
 
 $env:CARGO_TARGET_DIR = Join-Path $root "target"
 try {
