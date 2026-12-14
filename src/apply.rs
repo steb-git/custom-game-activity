@@ -89,6 +89,8 @@ pub const HOLD_MAX_MS: u64 = 15_000;
 pub const PENDING_SWITCH_KEY: &str = "pendingSwitch";
 /// How often a waiting apply looks whether the running one has ended.
 const BUSY_POLL_MS: u32 = 200;
+/// How often a switch looks whether Discord has sent its update.
+const FRAME_POLL_MS: u32 = 100;
 /// How long recovery waits while Discord has no session to ask with yet
 /// (before its own first request).
 const NOT_READY_RETRY_MS: u32 = 15_000;
@@ -341,9 +343,6 @@ impl Switch {
    }
 }
 
-/// How often a switch looks whether Discord has sent its update.
-const FRAME_POLL_MS: u32 = 100;
-
 /// Waits until the client has sent more than `seen` presence updates.
 async fn update_after(seen: u64) -> bool {
    let start = now();
@@ -367,6 +366,9 @@ async fn switch_status() -> Switch {
       .and_then(|left| u32::try_from(left).ok())
    {
       sleep(left).await;
+   }
+   if let Some(not_yet) = account_unknown() {
+      return not_yet;
    }
    let seen = with(|state| state.frames).unwrap_or(0);
    match settle_pending().await {
@@ -467,6 +469,18 @@ async fn switch_status() -> Switch {
    Switch::Done
 }
 
+/// A failed try while the account isn't known. The note of an unfinished
+/// switch is kept per account, so no switch is made before then (Discord
+/// isn't connected yet anyway).
+fn account_unknown() -> Option<Switch> {
+   current_user().is_none().then(|| {
+      Switch::failed(
+         &ApiError::unsent(RequestError::NoSessionYet),
+         "switching status",
+      )
+   })
+}
+
 /// Ends a switch: friends see the client's own status again. `settled`: the
 /// account is known to be off the temporary status, so nothing is left to
 /// put back.
@@ -475,23 +489,24 @@ fn end_switch(settled: bool) {
       state.hold = None;
       state.last_switch = now();
    });
-   if settled {
-      storage::delete(&pending_key());
+   if settled && let Some(key) = pending_key() {
+      storage::delete(&key);
    }
 }
 
-/// Storage key of the signed-in account's unfinished switch.
-fn pending_key() -> String {
-   current_user().map_or_else(
-      || PENDING_SWITCH_KEY.to_owned(),
-      |id| format!("{PENDING_SWITCH_KEY}:{id}"),
-   )
+/// Storage key of the signed-in account's unfinished switch; none while the
+/// account isn't known, as a note no account owns would never be finished.
+fn pending_key() -> Option<String> {
+   current_user().map(|id| format!("{PENDING_SWITCH_KEY}:{id}"))
 }
 
 /// Notes that the account may be on `temp` and should go back to `chosen`.
 fn save_pending(chosen: &str, temp: &str) {
+   let Some(key) = pending_key() else {
+      return;
+   };
    save(
-      &pending_key(),
+      &key,
       &format!(
          r#"{{"chosen":{},"temp":{},"at":{}}}"#,
          quote(chosen),
@@ -506,7 +521,9 @@ fn save_pending(chosen: &str, temp: &str) {
 /// (`Ok(true)`). A note older than [`PENDING_MAX_MS`] is dropped, as the
 /// user may have picked that status themselves since.
 async fn settle_pending() -> Result<bool, ApiError> {
-   let key = pending_key();
+   let Some(key) = pending_key() else {
+      return Ok(false);
+   };
    let Some(pending) = read(&key) else {
       return Ok(false);
    };
@@ -622,12 +639,15 @@ async fn switch_back(
 /// half way, taking turns with applies. Waits while Discord has no session
 /// (or account) yet; after [`RECOVER_TRIES`], the next switch finishes it.
 pub async fn recover_switch() {
+   // Older versions saved the note under the bare key when the account
+   // wasn't known yet. Whose it was can't be told, so it's dropped.
+   storage::delete(PENDING_SWITCH_KEY);
    for _ in 0..RECOVER_TRIES {
-      if current_user().is_none() {
+      let Some(key) = pending_key() else {
          sleep(NOT_READY_RETRY_MS).await;
          continue;
-      }
-      if read(&pending_key()).is_none() {
+      };
+      if read(&key).is_none() {
          return;
       }
       loop {

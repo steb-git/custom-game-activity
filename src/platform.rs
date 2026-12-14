@@ -83,7 +83,8 @@ mod tests {
 
    #[test]
    fn every_badge_has_a_name() {
-      for (value, label) in PLATFORMS.iter().skip(1) {
+      // "None" (the empty value) has no badge; `badge_lines` checks that.
+      for (value, label) in PLATFORMS.iter().filter(|(value, _)| !value.is_empty()) {
          assert_eq!(platform_name(value), Some(*label));
       }
    }

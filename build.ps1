@@ -4,12 +4,12 @@
   tests with -Test.
 
 .DESCRIPTION
-  Needs plugin-pack (from the same Sunbird rev as Cargo.toml) and wasm-opt
+  Needs plugin-pack (from the same Sunbird tag as Cargo.toml) and wasm-opt
   (binaryen) on PATH, plus rustup; the pinned nightly in rust-toolchain.toml
   is installed on first build.
 
   Install plugin-pack once with:
-    cargo install --locked --git https://github.com/sunbird-tools/sunbird --rev 27b7f5173fbaec8bda1d695fac4fabe37891c72a plugin-pack
+    cargo install --locked --git https://github.com/sunbird-tools/sunbird --tag v0.8.2 plugin-pack
 
   plugin-pack builds plugins that sit in a folder of their own inside a
   workspace, so this sets one up under target\pack: a workspace holding a
@@ -40,6 +40,9 @@ function Write-Workspace([string]$pack) {
   $manifest = (Get-Content -Raw (Join-Path $root "Cargo.toml")) -replace "`r`n", "`n"
   $at = $manifest.IndexOf("[profile.release]")
   if ($at -lt 0) { throw "Cargo.toml has no [profile.release]" }
+  # The path below goes under [lib]; without one the crate would look for
+  # src\lib.rs under $pack and fail far less clearly.
+  if ($manifest.IndexOf("[lib]") -lt 0) { throw "Cargo.toml has no [lib]" }
   # The crate's modules sit beside lib.rs, so cargo finds them from this path.
   $lib = (Join-Path $root "src\lib.rs") -replace "\\", "/"
   $member = $manifest.Substring(0, $at).Replace("[lib]", "[lib]`npath = `"$lib`"")
@@ -58,6 +61,8 @@ if ($Test) {
   $channel = $Matches[1]
   $pack = Join-Path ([IO.Path]::GetTempPath()) "custom-game-activity-test"
   Write-Workspace $pack | Out-Null
+  # Put back as it was afterwards, so the caller's session keeps its own.
+  $oldTarget = $env:CARGO_TARGET_DIR
   $env:CARGO_TARGET_DIR = Join-Path $root "target\host"
   Push-Location $pack
   try {
@@ -65,28 +70,33 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw "cargo test failed (exit $LASTEXITCODE)" }
   } finally {
     Pop-Location
-    Remove-Item Env:CARGO_TARGET_DIR
+    $env:CARGO_TARGET_DIR = $oldTarget
   }
   return
 }
 
-if ($WasmOpt) { $env:Path = "$WasmOpt;$env:Path" }
-
-foreach ($tool in "plugin-pack", "wasm-opt") {
-  if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-    throw "$tool isn't on PATH. See the notes at the top of this script."
-  }
-}
-
-$pack = Join-Path $root "target\pack"
-$crate = Write-Workspace $pack
-
-$env:CARGO_TARGET_DIR = Join-Path $root "target"
+# PATH and CARGO_TARGET_DIR are put back as they were once the build ends,
+# so running this again doesn't keep growing PATH.
+$oldPath = $env:Path
+$oldTarget = $env:CARGO_TARGET_DIR
 try {
+  if ($WasmOpt) { $env:Path = "$WasmOpt;$env:Path" }
+
+  foreach ($tool in "plugin-pack", "wasm-opt") {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+      throw "$tool isn't on PATH. See the notes at the top of this script."
+    }
+  }
+
+  $pack = Join-Path $root "target\pack"
+  $crate = Write-Workspace $pack
+
+  $env:CARGO_TARGET_DIR = Join-Path $root "target"
   & plugin-pack $crate --out (Join-Path $root "dist")
   if ($LASTEXITCODE -ne 0) { throw "plugin-pack failed (exit $LASTEXITCODE)" }
 } finally {
-  Remove-Item Env:CARGO_TARGET_DIR
+  $env:Path = $oldPath
+  $env:CARGO_TARGET_DIR = $oldTarget
 }
 # Keep the lock file in step if cargo changed it.
 Copy-Item (Join-Path $pack "Cargo.lock") (Join-Path $root "Cargo.lock") -Force

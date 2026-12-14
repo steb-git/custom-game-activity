@@ -62,6 +62,15 @@ pub fn url_encode(text: &str) -> String {
    out
 }
 
+/// Discord refuses an activity name over this many characters.
+pub const MAX_ACTIVITY_NAME: usize = 128;
+
+/// `text` trimmed and cut to what Discord takes as an activity name.
+/// Counted in characters, as Discord counts them, not bytes.
+pub fn clip_name(text: &str) -> String {
+   text.trim().chars().take(MAX_ACTIVITY_NAME).collect()
+}
+
 /// "17:57" or "1:14:56", as Discord shows elapsed time.
 pub fn elapsed(ms: u64) -> String {
    let seconds = ms / 1000;
@@ -130,6 +139,19 @@ mod tests {
       assert!(!safe("../x"));
       assert!(!safe("a/b"));
       assert!(!safe("é"));
+   }
+
+   #[test]
+   fn clip_name_trims_and_cuts() {
+      assert_eq!(clip_name("  Halo \n"), "Halo");
+      assert_eq!(clip_name("   "), "");
+      let longest = "a".repeat(MAX_ACTIVITY_NAME);
+      assert_eq!(clip_name(&longest), longest);
+      assert_eq!(clip_name(&"a".repeat(MAX_ACTIVITY_NAME + 1)), longest);
+      // Characters, not bytes: each "ゲ" is three bytes but one character.
+      let clipped = clip_name(&"ゲ".repeat(130));
+      assert_eq!(clipped.chars().count(), MAX_ACTIVITY_NAME);
+      assert_eq!(clipped, "ゲ".repeat(MAX_ACTIVITY_NAME));
    }
 
    #[test]

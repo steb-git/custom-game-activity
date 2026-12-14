@@ -13,6 +13,7 @@ use crate::{
       with,
    },
    strings::{
+      clip_name,
       quote,
       valid_id,
    },
@@ -22,27 +23,17 @@ use crate::{
    },
 };
 
-/// Discord refuses an activity name over this many characters.
-const MAX_ACTIVITY_NAME: usize = 128;
 /// The fewest characters Discord takes for a picture's hover text.
 const MIN_LARGE_TEXT: usize = 2;
-
-/// `text` trimmed and cut to what Discord takes as an activity name.
-pub fn clip_name(text: &str) -> String {
-   text.trim().chars().take(MAX_ACTIVITY_NAME).collect()
-}
 
 /// Whether an activity is a game ("Playing", type 0).
 fn is_game(item: &Value) -> bool {
    item.get("type").and_then(|t| t.integer()) == Some(0)
 }
 
-/// Notes the real games Discord detected in the presence update `d`, for the
-/// menu's "Games you played".
-pub fn note_played(d: &str) {
-   let Some(payload) = Value::parse(d) else {
-      return;
-   };
+/// Notes the real games Discord detected in the presence update `payload`,
+/// for the menu's "Games you played".
+pub fn note_played(payload: &Value) {
    let current = payload.get("activities").map_or_default(|a| a.items());
    with(|state| {
       let active = state.config.active_id().map(str::to_owned);
@@ -63,10 +54,15 @@ pub fn note_played(d: &str) {
 }
 
 /// The presence update `d` with the chosen game in it, or `None` to keep it.
-/// Starts the elapsed timer of a newly shown game on the way.
 pub fn rewrite(d: &str) -> Option<String> {
+   rewrite_payload(&Value::parse(d)?)
+}
+
+/// Puts the chosen game in the presence update `payload`, and gives it as
+/// text; `None` (and `payload` left as it was) to keep it. Starts the elapsed
+/// timer of a newly shown game on the way.
+pub fn rewrite_payload(payload: &Value) -> Option<String> {
    with(|state| {
-      let payload = Value::parse(d)?;
       let current = payload.get("activities").map_or_default(|a| a.items());
       let config = &state.config;
       if !config.enabled {
@@ -81,8 +77,10 @@ pub fn rewrite(d: &str) -> Option<String> {
          return None;
       }
 
+      // Every name is clipped, not just the title: one from storage, /rpc or
+      // the game list may be padded or too long, and Discord refuses those.
       let name = [
-         clip_name(&config.title),
+         config.title.clone(),
          if config.searched.id == active {
             config.searched.name.clone()
          } else {
@@ -99,6 +97,7 @@ pub fn rewrite(d: &str) -> Option<String> {
             .map_or_default(|game| state.known(&game).name),
       ]
       .into_iter()
+      .map(|name| clip_name(&name))
       .find(|name| !name.is_empty())
       .unwrap_or_else(|| "Game".to_owned());
 
@@ -123,7 +122,7 @@ pub fn rewrite(d: &str) -> Option<String> {
       if let Some(asset) = state.box_art().and_then(|art| art.asset.as_ref()) {
          let _ = write!(activity, r#","assets":{{"large_image":{}"#, quote(asset));
          // The picture's hover text; Discord takes [`MIN_LARGE_TEXT`] to
-         // [`MAX_ACTIVITY_NAME`] characters.
+         // [`MAX_ACTIVITY_NAME`] characters, and `name` is clipped to that.
          if name.chars().count() >= MIN_LARGE_TEXT {
             let _ = write!(activity, r#","large_text":{}"#, quote(&name));
          }
@@ -147,9 +146,9 @@ pub fn rewrite(d: &str) -> Option<String> {
    .flatten()
 }
 
-/// `d` with the status, `since` and `afk` of the update `hold`.
-pub fn keep_status(d: &str, hold: &str) -> Option<String> {
-   let payload = Value::parse(d)?;
+/// The update `payload` with the status, `since` and `afk` of the update
+/// `hold`, as text.
+pub fn keep_status(payload: &Value, hold: &str) -> Option<String> {
    let hold = Value::parse(hold)?;
    for key in ["status", "since", "afk"] {
       if let Some(value) = hold.get(key) {

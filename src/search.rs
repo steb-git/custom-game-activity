@@ -6,6 +6,13 @@ use crate::{
    strings::simplify,
 };
 
+/// The fewest characters typed before initials count, and before the menu
+/// predicts anything: one letter starts too many names.
+pub const MIN_QUERY_CHARS: usize = 2;
+/// The fewest characters typed before letters merely in order count: fewer
+/// are in nearly every name.
+const MIN_IN_ORDER_CHARS: usize = 4;
+
 /// A name prepared for fuzzy search: plain lowercase words, with Roman
 /// numerals as digits ("Grand Theft Auto VI" → "grand theft auto 6").
 #[derive(Clone, Default)]
@@ -119,6 +126,8 @@ fn search_score(typed: &SearchKey, name: &SearchKey) -> Option<usize> {
    if typed.compact.is_empty() {
       return None;
    }
+   // In characters, like `word_typos`: "é" or "ゲ" is one letter.
+   let typed_len = typed.compact.chars().count();
    if name.joined == typed.joined {
       return Some(0);
    }
@@ -129,7 +138,7 @@ fn search_score(typed: &SearchKey, name: &SearchKey) -> Option<usize> {
    if name.joined.contains(&format!(" {}", typed.joined)) {
       return Some(2);
    }
-   if typed.compact.len() >= 2 && name.initials.starts_with(&typed.compact) {
+   if typed_len >= MIN_QUERY_CHARS && name.initials.starts_with(&typed.compact) {
       return Some(3);
    }
    if name.joined.contains(&typed.joined) {
@@ -151,7 +160,7 @@ fn search_score(typed: &SearchKey, name: &SearchKey) -> Option<usize> {
    if let Some(typos) = typos {
       return Some(6 + typos);
    }
-   (typed.compact.len() >= 4 && in_order(&typed.compact, &name.compact)).then_some(12)
+   (typed_len >= MIN_IN_ORDER_CHARS && in_order(&typed.compact, &name.compact)).then_some(12)
 }
 
 /// The detectable games matching `query`, best first (see [`search_score`]),
@@ -295,6 +304,13 @@ mod tests {
       assert_eq!(score("zzz", "Halo Infinite"), None);
       assert_eq!(score("", "Halo Infinite"), None);
       assert_eq!(score("®", "Halo Infinite"), None);
+   }
+
+   #[test]
+   fn search_score_counts_characters_not_bytes() {
+      // Two letters (four bytes) are too few for letters merely in order.
+      assert_eq!(score("éé", "Été Fée"), None);
+      assert_eq!(score("ét", "Été Fée"), Some(1));
    }
 
    #[test]

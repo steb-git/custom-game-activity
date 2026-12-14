@@ -57,16 +57,22 @@ pub fn proto_path<'a>(proto: &'a [u8], path: &[u64]) -> Result<Option<&'a [u8]>,
    Ok(at)
 }
 
-/// A length-delimited field `number` holding `inner`: key, length as a
-/// varint, bytes.
-fn length_delimited(number: u8, inner: &[u8]) -> Vec<u8> {
-   let mut out = vec![(number << 3) | 2];
-   let mut len = inner.len();
-   while len >= 0x80 {
-      out.push(u8::try_from(len & 0x7F).unwrap_or(0) | 0x80);
-      len >>= 7;
+/// Writes `value` as a protobuf varint: 7 bits a byte, low bits first.
+fn push_varint(out: &mut Vec<u8>, mut value: u64) {
+   while value >= 0x80 {
+      out.push(u8::try_from(value & 0x7F).unwrap_or(0) | 0x80);
+      value >>= 7;
    }
-   out.push(u8::try_from(len).unwrap_or(0));
+   out.push(u8::try_from(value).unwrap_or(0));
+}
+
+/// A length-delimited field `number` holding `inner`: key and length as
+/// varints, then the bytes.
+fn length_delimited(number: u32, inner: &[u8]) -> Vec<u8> {
+   let mut out = Vec::with_capacity(inner.len() + 8);
+   // Wire type 2: length-delimited.
+   push_varint(&mut out, (u64::from(number) << 3) | 2);
+   push_varint(&mut out, inner.len() as u64);
    out.extend_from_slice(inner);
    out
 }
@@ -194,6 +200,17 @@ mod tests {
       assert_eq!(proto_bytes(&proto, 1).ok().flatten(), Some(&inner[..]));
       let short = length_delimited(1, &[b'a'; 127]);
       assert_eq!(short[..2], [0x0A, 0x7F]);
+   }
+
+   #[test]
+   fn big_field_numbers_take_several_key_bytes() {
+      // 15 is the last one-byte key; 16's key is 130, two varint bytes.
+      assert_eq!(length_delimited(15, b"x")[..2], [0x7A, 1]);
+      let proto = length_delimited(16, b"x");
+      assert_eq!(proto, [0x82, 0x01, 1, b'x']);
+      assert_eq!(proto_bytes(&proto, 16).ok().flatten(), Some(&b"x"[..]));
+      let proto = length_delimited(300, b"yz");
+      assert_eq!(proto_bytes(&proto, 300).ok().flatten(), Some(&b"yz"[..]));
    }
 
    #[test]

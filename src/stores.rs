@@ -65,14 +65,37 @@ pub struct ArtAttempt {
 }
 
 /// How long a box art lookup that's running or failed holds off the next
-/// one for the same game. Lookups start after every menu event, each
-/// keystroke too, so without this a slow or failing one would be repeated
-/// on every key.
-const ART_RETRY_MS: u64 = 60_000;
+/// one for the same game. Lookups start after every change on the menu, so
+/// without this a slow or failing one would be repeated on every click.
+pub const ART_RETRY_MS: u64 = 60_000;
 
 /// At most this many store IDs are kept per game (a big series can list
 /// several, for its editions and bundles).
 const MAX_STORE_IDS: usize = 12;
+
+/// Discord's public API, for the endpoints that need no account: they go
+/// through plain `http`, not the user's session.
+const PUBLIC_API: &str = "https://discord.com/api/v10";
+
+/// How long quiet loads wait after the game list failed to download.
+pub const LIST_RETRY_MS: u64 = 60_000;
+/// How often a load looks whether the download already under way has ended.
+const DOWNLOAD_POLL_MS: u32 = 200;
+
+/// Steam's store API, and what's asked of it besides the app IDs.
+const STEAM_ITEMS: &str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/";
+const STEAM_REQUEST: &str = concat!(
+   r#""context":{"language":"english","country_code":"US"},"#,
+   r#""data_request":{"include_assets":true}"#
+);
+/// Where Steam's store art is served from.
+const STEAM_ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_assets";
+/// The Xbox Store's product catalog.
+const XBOX_CATALOG: &str = "https://displaycatalog.mp.microsoft.com/v7.0/products";
+
+/// Product IDs per catalog request. The catalog takes more, but this keeps
+/// the address short.
+const XBOX_BATCH: usize = 50;
 
 /// A GET for JSON from a public address. Errors are a few words a banner can
 /// show; the details go to the log.
@@ -100,15 +123,6 @@ async fn get_json(url: String) -> Result<Value, String> {
    Value::parse(&String::from_utf8_lossy(&response.body))
       .ok_or_else(|| "Unexpected response".to_owned())
 }
-
-/// Discord's public API, for the endpoints that need no account: they go
-/// through plain `http`, not the user's session.
-const PUBLIC_API: &str = "https://discord.com/api/v10";
-
-/// How long quiet loads wait after the game list failed to download.
-const LIST_RETRY_MS: u64 = 60_000;
-/// How often a load looks whether the download already under way has ended.
-const DOWNLOAD_POLL_MS: u32 = 200;
 
 /// What `detectable_games` does after looking at the state.
 enum Load {
@@ -163,8 +177,14 @@ pub async fn detectable_games(quiet: bool) -> Result<(), String> {
    let games = games?;
    // Prepared once here, not on every keystroke.
    let keys = games.iter().map(|game| SearchKey::of(&game.name)).collect();
+   let mut by_id = BTreeMap::new();
+   for (at, game) in games.iter().enumerate() {
+      // The first of a repeated ID wins, as a search from the top would.
+      by_id.entry(game.id.clone()).or_insert(at);
+   }
    with(|state| {
       state.search.keys = keys;
+      state.search.by_id = by_id;
       state.search.games = Some(games);
    });
    Ok(())
@@ -248,12 +268,7 @@ pub async fn look_up(id: String) {
       if state.looked_up.id == id && !state.looked_up.name.is_empty() {
          return Some(state.looked_up.clone());
       }
-      state
-         .search
-         .games
-         .as_ref()
-         .and_then(|games| games.iter().find(|game| game.id == id))
-         .cloned()
+      state.search.game(&id).cloned()
    })
    .flatten();
    let game = match known {
@@ -394,21 +409,6 @@ async fn fetch_portraits_for(games: &[Game]) {
       }
    });
 }
-
-/// Steam's store API, and what's asked of it besides the app IDs.
-const STEAM_ITEMS: &str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/";
-const STEAM_REQUEST: &str = concat!(
-   r#""context":{"language":"english","country_code":"US"},"#,
-   r#""data_request":{"include_assets":true}"#
-);
-/// Where Steam's store art is served from.
-const STEAM_ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_assets";
-/// The Xbox Store's product catalog.
-const XBOX_CATALOG: &str = "https://displaycatalog.mp.microsoft.com/v7.0/products";
-
-/// Product IDs per catalog request. The catalog takes more, but this keeps
-/// the address short.
-const XBOX_BATCH: usize = 50;
 
 /// Looks up the Xbox Store products `skus` not looked up yet, in batches,
 /// and keeps their titles, kinds and pictures (square box art, the same art

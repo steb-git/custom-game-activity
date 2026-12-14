@@ -60,7 +60,7 @@ use crate::{
    presence::{
       keep_status,
       note_played,
-      rewrite,
+      rewrite_payload,
    },
    state::{
       ART_KEY,
@@ -90,6 +90,10 @@ use crate::{
       gateway_send::intercept,
       host::defer,
       json::Value,
+      log::{
+         Level,
+         write,
+      },
       settings::Value as Setting,
       storage,
       types::Place,
@@ -124,7 +128,7 @@ const TESTED_DISCORD: &str = "v2.0.1000825";
 struct CustomGameActivity;
 
 // `host::defer` tags: work started once the current call returns.
-/// Box art and an unfinished switch, after start.
+/// What start leaves for after it: lookups, box art, an unfinished switch.
 const DEFER_START: u32 = 0;
 /// An apply that shouldn't hold up the call that asked for it.
 const DEFER_APPLY: u32 = 1;
@@ -151,14 +155,12 @@ const PRESENCE_HOOK: u32 = 0;
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
+   #[expect(
+      clippy::unused_async_trait_impl,
+      reason = "the trait's init is async; its network work waits for DEFER_START"
+   )]
    async fn init() -> Result<(), String> {
       let config = Config::load();
-      let manual = config
-         .active_id()
-         .filter(|id| *id != config.searched.id)
-         .map(str::to_owned);
-      let backfill = (!config.searched.id.is_empty() && config.searched.icon.is_empty())
-         .then(|| config.searched.id.clone());
       let hook = intercept(PRESENCE_HOOK, PRESENCE_UPDATE)
          .map_err(|err| format!("presence hook refused: {err:?}"))?;
       define_settings(&config);
@@ -196,39 +198,23 @@ impl Plugin for CustomGameActivity {
          account: account_button(PAGE_TITLE),
          account_shown: PAGE_TITLE.to_owned(),
       }));
-      if let Some(id) = manual {
-         look_up(id).await;
-      }
-      if let Some(id) = backfill {
-         backfill_icon(id).await;
-      }
       refresh_account();
-      // Box art and an unfinished switch wait for after start.
+      // Anything that needs the network waits for after start, so a slow
+      // one doesn't hold it up.
       defer(DEFER_START, 0);
       Ok(())
    }
 
    async fn deferred(tag: u32, id: u64) {
       match tag {
+         DEFER_START => start_late().await,
          DEFER_APPLY => apply_now().await,
          DEFER_TIMER => tick_timer(id).await,
          DEFER_POSTERS => {
             fetch_portraits().await;
             refresh_page();
          },
-         _ => {
-            // After start: art found once the client has sent an update
-            // needs a fresh one; then an unfinished switch is finished.
-            if fetch_box_art().await && presence_sent() {
-               apply_now().await;
-            }
-            if storage::keys()
-               .iter()
-               .any(|key| key.starts_with(PENDING_SWITCH_KEY))
-            {
-               recover_switch().await;
-            }
-         },
+         _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }
 
@@ -254,23 +240,68 @@ impl Plugin for CustomGameActivity {
       if op != PRESENCE_UPDATE {
          return Verdict::Keep;
       }
-      note_played(&d);
-      let mut out = rewrite(&d);
-      let status = Value::parse(&d)
+      // Parsed once: this runs on every presence update.
+      let payload = Value::parse(&d);
+      let status = payload
+         .as_ref()
          .and_then(|payload| payload.get("status"))
          .and_then(|status| status.text());
+      // Played games are noted before `rewrite` replaces them in `payload`.
+      let mut out = payload.as_ref().and_then(|payload| {
+         note_played(payload);
+         rewrite_payload(payload)
+      });
       let hold = with(|state| {
          state.frames += 1;
          state.held(status.as_deref())
       })
       .flatten();
-      if let Some(hold) = hold {
-         out = keep_status(out.as_deref().unwrap_or(&d), &hold).or(out);
+      // `payload` holds the rewritten update by now, if there is one.
+      if let (Some(hold), Some(payload)) = (hold, &payload) {
+         out = keep_status(payload, &hold).or(out);
       }
       with(|state| {
          state.sent = out.clone().unwrap_or_else(|| d.clone());
          state.client_d = d;
       });
       out.map_or(Verdict::Keep, Verdict::Replace)
+   }
+}
+
+/// After start: a manual ID's name and an old pick's icon, then box art,
+/// then an unfinished switch is finished.
+#[cfg(not(test))]
+async fn start_late() {
+   let (manual, backfill) = with(|state| {
+      let config = &state.config;
+      let manual = config
+         .active_id()
+         .filter(|id| *id != config.searched.id)
+         .map(str::to_owned);
+      let backfill = (!config.searched.id.is_empty() && config.searched.icon.is_empty())
+         .then(|| config.searched.id.clone());
+      (manual, backfill)
+   })
+   .unwrap_or_default();
+   // The name may come after the client's first update went out with
+   // "Game", so it counts as a change to show.
+   let named = manual.is_some();
+   if let Some(id) = manual {
+      look_up(id).await;
+      refresh_account();
+      refresh_page();
+   }
+   if let Some(id) = backfill {
+      backfill_icon(id).await;
+   }
+   // Art found once the client has sent an update needs a fresh one.
+   if (fetch_box_art().await || named) && presence_sent() {
+      apply_now().await;
+   }
+   if storage::keys()
+      .iter()
+      .any(|key| key.starts_with(PENDING_SWITCH_KEY))
+   {
+      recover_switch().await;
    }
 }

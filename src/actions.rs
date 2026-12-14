@@ -42,8 +42,10 @@ use crate::{
       results_block,
    },
    platform::PLATFORMS,
-   presence::clip_name,
-   search::matches_for,
+   search::{
+      MIN_QUERY_CHARS,
+      matches_for,
+   },
    state::{
       ACTIVITY_ART_KEY,
       ACTIVITY_BOX_ART,
@@ -78,7 +80,10 @@ use crate::{
       fetch_portraits,
       look_up,
    },
-   strings::valid_id,
+   strings::{
+      clip_name,
+      valid_id,
+   },
    sunbird::plugin::{
       host::{
          defer,
@@ -175,7 +180,7 @@ fn predict() {
          .map_or_default(|page| page.query.trim().to_lowercase());
       let chosen = state.config.searched.id.clone();
       let shown = match state.search.games.as_deref() {
-         Some(games) if query.chars().count() >= 2 => {
+         Some(games) if query.chars().count() >= MIN_QUERY_CHARS => {
             matches_for(games, &state.search.keys, &query)
                .into_iter()
                .take(PREDICTED)
@@ -190,7 +195,7 @@ fn predict() {
       for old in page.predicted.drain(..) {
          page.predictions.remove(&old);
       }
-      let note = if !shown.is_empty() || query.chars().count() < 2 {
+      let note = if !shown.is_empty() || query.chars().count() < MIN_QUERY_CHARS {
          None
       } else if state.search.games.is_some() {
          Some("No games match.")
@@ -543,46 +548,93 @@ fn slot(tag: u32, base: u32, len: usize) -> Option<usize> {
 
 /// What a press, toggle or typing on the menu does.
 pub async fn handle(tag: u32, event: Event) {
-   match (tag, event) {
+   // Whether the event may have changed what friends see. Typing in a box
+   // and closing the menu don't: an apply after them would clear a failed
+   // apply's message, and could start status switches nobody asked for.
+   let changed = match (tag, event) {
       (ROOT, Event::Dismissed) => {
          // Dropped outside `with`, like in `show_page`.
          let page = with(|state| state.page.take()).flatten();
          drop(page);
+         false
       },
-      (ACCOUNT_BUTTON, Event::Press) => show_page().await,
-      (ENABLED, Event::Toggled(on)) => set_enabled(on),
+      (ACCOUNT_BUTTON, Event::Press) => {
+         show_page().await;
+         true
+      },
+      (ENABLED, Event::Toggled(on)) => {
+         set_enabled(on);
+         true
+      },
       (REAL_GAMES, Event::Toggled(on)) => {
          with(|state| state.config.real_first = on);
          save_bool(REAL_FIRST_KEY, on);
          refresh_page();
+         true
       },
-      (SEARCH_INPUT, Event::Input(text)) => typed(text).await,
+      (SEARCH_INPUT, Event::Input(text)) => {
+         typed(text).await;
+         false
+      },
       (SEARCH_INPUT, Event::Submit(text)) => {
          with_page(|page| page.query = text);
          search().await;
+         true
       },
-      (SEARCH_BUTTON, Event::Press) => search().await,
-      (MANUAL_INPUT, Event::Input(text)) => with_page(|page| page.manual = text),
+      (SEARCH_BUTTON, Event::Press) => {
+         search().await;
+         true
+      },
+      (MANUAL_INPUT, Event::Input(text)) => {
+         with_page(|page| page.manual = text);
+         false
+      },
       (MANUAL_INPUT, Event::Submit(text)) => {
          with_page(|page| page.manual = text);
          use_manual().await;
+         true
       },
-      (MANUAL_BUTTON, Event::Press) => use_manual().await,
+      (MANUAL_BUTTON, Event::Press) => {
+         use_manual().await;
+         true
+      },
       // The title only takes effect on Apply or Enter, not as it's typed.
-      (TITLE_INPUT, Event::Input(text)) => with_page(|page| page.title_draft = text),
+      (TITLE_INPUT, Event::Input(text)) => {
+         with_page(|page| page.title_draft = text);
+         false
+      },
       (TITLE_INPUT, Event::Submit(text)) => {
          with_page(|page| page.title_draft = text);
          apply_title();
+         true
       },
-      (TITLE_BUTTON, Event::Press) => apply_title(),
-      (VIEW_SWITCH, Event::Input(value)) => set_view(value != VIEW_LIST),
-      (ART_SWITCH, Event::Input(value)) => set_art(value != ART_SQUARE).await,
-      (ACTIVITY_ART_SWITCH, Event::Input(value)) => set_activity_art(value != ACTIVITY_ICON),
-      (tag, Event::Press) => pressed(tag),
-      _ => {},
+      (TITLE_BUTTON, Event::Press) => {
+         apply_title();
+         true
+      },
+      (VIEW_SWITCH, Event::Input(value)) => {
+         set_view(value != VIEW_LIST);
+         true
+      },
+      (ART_SWITCH, Event::Input(value)) => {
+         set_art(value != ART_SQUARE).await;
+         true
+      },
+      (ACTIVITY_ART_SWITCH, Event::Input(value)) => {
+         set_activity_art(value != ACTIVITY_ICON);
+         true
+      },
+      (tag, Event::Press) => {
+         pressed(tag);
+         true
+      },
+      _ => false,
+   };
+   if !changed {
+      return;
    }
    // A new game, badge or on/off may need box art. Already-known art costs
-   // nothing, so this runs after every event.
+   // nothing, so this runs after every change.
    fetch_box_art().await;
    // Then, if what friends see is now out of date, update it.
    apply_now().await;

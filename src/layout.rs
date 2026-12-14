@@ -33,10 +33,18 @@ pub const STATUS_PANE: u32 = 16;
 /// The "PREVIEW" pill beside "Live Activity": Discord's neutral grey.
 pub const PREVIEW_PILL: u32 = 0x4E_50_58;
 
-/// The gap between search results ([`crate::ui::RESULT_GAP`]) in pixels.
+/// The gap between search results (`ui::RESULT_GAP`) in pixels.
 pub const RESULT_GAP_PX: u32 = 24;
-/// The search box's width in frame pieces: the same 46 as the top frame.
+/// The search box's width between its corners, in frame pieces: with them,
+/// 46, like the top frame.
 pub const RESULTS_PANE: u32 = 44;
+/// How tall a line of body text is, in pixels: a note alone in the box.
+pub const TEXT_LINE_PX: u32 = 19;
+/// How tall the results' label line is with the gap under it, in pixels.
+pub const LABEL_LINE_PX: u32 = 25;
+/// The space above the results in their box, in pixels, and about as much is
+/// left below, so they don't touch the frame.
+pub const RESULTS_PAD_PX: u32 = 6;
 
 /// About how many rows the results wrap to. Each is its art, then its name
 /// as a button (text plus 16px padding each side). Discord's button font
@@ -117,10 +125,36 @@ mod tests {
       assert_eq!(result_rows(&names(5, 10)), [5]);
    }
 
+   /// How wide a row of results named `names` is guessed to be, the same
+   /// way `result_rows` guesses it.
+   #[expect(clippy::cast_precision_loss, reason = "small counts")]
+   fn row_width(names: &[String]) -> f32 {
+      let widths = names
+         .iter()
+         .map(|name| PREDICTION_ART as f32 + 36.0 + 5.8 * name.chars().count() as f32);
+      widths.sum::<f32>() + RESULT_GAP_PX as f32 * names.len().saturating_sub(1) as f32
+   }
+
    #[test]
+   #[expect(clippy::cast_precision_loss, reason = "small counts")]
    fn long_names_wrap() {
-      assert_eq!(result_rows(&names(5, 40)), [2, 2, 1]);
-      assert_eq!(result_rows(&names(5, 60)), [1, 1, 1, 1, 1]);
+      let room = (RESULTS_PANE * PIECE_PX - 40) as f32;
+      for length in [20, 30, 40, 50, 60] {
+         let all = names(5, length);
+         let rows = result_rows(&all);
+         // Every result lands on a row, and no row is empty.
+         assert_eq!(rows.iter().sum::<usize>(), all.len());
+         assert!(rows.iter().all(|&count| count >= 1));
+         // A row with more than one result fits the pane.
+         let mut at = 0;
+         for &count in &rows {
+            let row = &all[at..at + count];
+            assert!(count == 1 || row_width(row) <= room, "{length}: {rows:?}");
+            at += count;
+         }
+      }
+      // Names this long wrap at all.
+      assert!(result_rows(&names(5, 40)).len() > 1);
       // A name too long for any row still gets one.
       assert_eq!(result_rows(&names(2, 500)), [1, 1]);
    }

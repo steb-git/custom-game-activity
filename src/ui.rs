@@ -4,12 +4,15 @@
 use crate::{
    icons::icon,
    layout::{
+      LABEL_LINE_PX,
       LIVE_X,
       PIECE_PX,
       PREDICTED,
       PREDICTION_ART,
       RESULT_GAP_PX,
+      RESULTS_PAD_PX,
       RESULTS_PANE,
+      TEXT_LINE_PX,
    },
    menu::STATIC,
    sunbird::plugin::{
@@ -271,14 +274,14 @@ pub fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
    // A line of text alone; else the label line and its gap, then the rows
    // and the gaps between them.
    let height = if rows == 0 {
-      19
+      TEXT_LINE_PX
    } else {
-      25 + rows * PREDICTION_ART + (rows - 1) * RESULT_GAP_PX
+      LABEL_LINE_PX + rows * PREDICTION_ART + (rows - 1) * RESULT_GAP_PX
    };
    // Plus the padding above and below.
-   let tall = (height + 12).div_ceil(PIECE_PX).max(2);
+   let tall = (height + 2 * RESULTS_PAD_PX).div_ceil(PIECE_PX).max(2);
    let padded = column(Space::None)?;
-   padded.insert(&spacer(0, 6)?, None);
+   padded.insert(&spacer(0, RESULTS_PAD_PX)?, None);
    padded.insert(content, None);
    framed_split(
       &[(pane(&padded, LIVE_X - PIECE_PX)?, RESULTS_PANE)],

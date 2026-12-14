@@ -147,17 +147,27 @@ pub struct Search {
    pub games:     Option<Vec<Game>>,
    /// Each game's name prepared for fuzzy search, in the same order.
    pub keys:      Vec<SearchKey>,
+   /// Where each game is in `games`, by ID: the list holds tens of thousands,
+   /// and a game is looked up on every presence update and timer tick.
+   pub by_id:     BTreeMap<String, usize>,
    /// A download is under way, so a second one isn't started.
    pub loading:   bool,
    /// The last download failed (it's tried again on the next search).
    pub failed:    bool,
    /// When it failed (ms): quiet loads (typing, the menu opening) wait
-   /// `stores::LIST_RETRY_MS` before downloading the multi-MB list
-   /// again.
+   /// [`LIST_RETRY_MS`](crate::stores::LIST_RETRY_MS) before downloading
+   /// the multi-MB list again.
    pub failed_at: u64,
    pub query:     String,
    pub matches:   Vec<usize>,
    pub index:     usize,
+}
+
+impl Search {
+   /// The detectable game with ID `id`, once the list is downloaded.
+   pub fn game(&self, id: &str) -> Option<&Game> {
+      self.games.as_ref()?.get(*self.by_id.get(id)?)
+   }
 }
 
 /// The open menu's nodes that change while it shows.
@@ -226,7 +236,7 @@ pub struct State {
    /// Store box art by Discord application ID (`None`: there's none).
    pub box_art:           BTreeMap<String, Option<BoxArt>>,
    /// The last box art lookup per application ID (see
-   /// `stores::ART_RETRY_MS`).
+   /// [`ART_RETRY_MS`](crate::stores::ART_RETRY_MS)).
    pub art_tries:         BTreeMap<String, ArtAttempt>,
    /// The recents as a grid (`true`) or as a list.
    pub grid:              bool,
@@ -257,8 +267,8 @@ pub struct State {
    /// When the last status switch ended.
    pub last_switch:       u64,
    /// When a poster request (Xbox Store or Steam) last failed: they wait
-   /// `stores::ART_RETRY_MS` after one, rather than being asked again
-   /// at once.
+   /// [`ART_RETRY_MS`](crate::stores::ART_RETRY_MS) after one, rather than
+   /// being asked again at once.
    pub posters_failed_at: u64,
    /// The account bar button, kept so it stays.
    pub account:           Option<(Node, Mounted)>,
@@ -336,11 +346,7 @@ impl State {
 
    /// `game` with what the detectable list knows filled in.
    pub fn known(&self, game: &Game) -> Game {
-      let found = self
-         .search
-         .games
-         .as_ref()
-         .and_then(|games| games.iter().find(|known| known.id == game.id));
+      let found = self.search.game(&game.id);
       let mut out = game.clone();
       if let Some(found) = found {
          if out.name.is_empty() {
