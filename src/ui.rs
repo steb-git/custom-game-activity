@@ -339,7 +339,9 @@ pub fn pane(content: &Node, pad: u32) -> Result<Node, String> {
 
 /// `icon` drawn `tiles` times an icon's size, out of a grid of tiles.
 pub fn big_icon(icon: &Icon, tiles: u32) -> Result<Node, String> {
-   let grid = column(Space::None)?;
+   // Rows as wide as their tiles, in the middle: a stretched row would
+   // hold its tiles at its left.
+   let grid = aligned_column(Space::None, Align::Center)?;
    for y in 0..tiles {
       let line = row(Space::None)?;
       for x in 0..tiles {
