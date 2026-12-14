@@ -133,6 +133,9 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="916" height="346" alt="image" src="https://github.com/user-attachments/assets/f5173d17-315a-41b9-8bd1-937f62374a75" />
 
+> [!IMPORTANT]
+> ⚠️ If you already have the plugin catalog added, and are currently facing **hash-related installation errors**, please click <kbd>Refresh</kbd> in the Plugin Catalog menu.
+
    **From the Plugin Catalog (recommended: you get updates; Windows, macOS and Linux)**
    - Open **Sunbird Settings**, go to **Plugin Catalog** and click <kbd>+ Repository</kbd>.
    - Type `steb-git/custom-game-activity` and add it.
