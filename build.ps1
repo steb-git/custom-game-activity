@@ -104,7 +104,11 @@ Copy-Item (Join-Path $pack "Cargo.lock") (Join-Path $root "Cargo.lock") -Force
 # The plugin repository index Sunbird's Plugin Catalog reads when a user adds
 # the GitHub repo (steb-git/custom-game-activity): the latest release's
 # external.json. Upload it with the .wasm on every release; the sha256 must
-# match that .wasm, or Sunbird refuses the download.
+# match that .wasm, or Sunbird refuses the download. The url names this
+# version's release, not "latest": Sunbird keeps an index it read until the
+# catalog is refreshed, and a relative url would then fetch a newer release's
+# .wasm that doesn't match the old sha256.
+$version = (Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $wasm = Join-Path $root "dist\custom-game-activity.wasm"
 $index = @(
   [ordered]@{
@@ -112,7 +116,7 @@ $index = @(
     description = "Show any game as your Playing status, with game search, console badges and custom titles"
     platform    = "desktop"
     format      = "wasm"
-    url         = "custom-game-activity.wasm"
+    url         = "https://github.com/steb-git/custom-game-activity/releases/download/v$version/custom-game-activity.wasm"
     sha256      = (Get-FileHash $wasm -Algorithm SHA256).Hash.ToLowerInvariant()
   }
 )
