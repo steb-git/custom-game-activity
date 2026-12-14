@@ -1,6 +1,8 @@
 //! The menu page: its tags, the settings that open it, the now playing card,
 //! Status Details, the sections, the recents, and the account bar button.
 
+use std::collections::BTreeMap;
+
 use sunbird_sdk::Slot;
 
 use crate::{
@@ -30,10 +32,13 @@ use crate::{
       icon,
       platform_icon,
       shrink,
+      store_logo,
    },
    layout::{
+      BADGE_PX,
       BANNER_H,
       BANNER_W,
+      BODY_LINE,
       CARD_ART,
       DETAILS_HEADING_PX,
       DETAILS_ICON,
@@ -44,12 +49,18 @@ use crate::{
       DETAILS_POSTER_W,
       DETAILS_TEXT_PX,
       FACT_PX,
+      GAP_MD,
+      GAP_SM,
+      GAP_XS,
       GLANCE_PANE,
       GLANCE_TEXT_PX,
       GREEN,
       GREY,
+      HEADING_LINE,
+      LABEL_LINE,
       LIVE_PANE,
       LIVE_X,
+      PANE_PAD,
       PIECE_PX,
       POSTER_H,
       POSTER_W,
@@ -73,6 +84,8 @@ use crate::{
       YELLOW,
       button_px,
       heading_px,
+      lines_px,
+      logo_size,
       pill_px,
       result_name,
       result_rows,
@@ -155,6 +168,7 @@ use crate::{
       framed,
       framed_split,
       glyph,
+      icon_node,
       input,
       node,
       pane,
@@ -660,11 +674,19 @@ fn title_section(title: &str) -> Result<Node, String> {
 }
 
 /// Where the plugin works and what it was tested on, at the page's foot, one
+/// Where the plugin's game data comes from, for the footer.
+const DATA_SOURCES: &str =
+   "Game names and icons from Discord; art and details from Steam and the Xbox Store.";
+
 /// short line each (a long one runs off the page).
 fn support_lines() -> Result<Node, String> {
    let lines = column(Space::Xs)?;
    let tested = format!("Tested on Sunbird v0.8.2 and Discord {TESTED_DISCORD}.");
-   for (path, note) in [(MONITOR, WORKS_ON), (INFO, tested.as_str())] {
+   for (path, note) in [
+      (MONITOR, WORKS_ON),
+      (INFO, tested.as_str()),
+      (PICTURE, DATA_SOURCES),
+   ] {
       let line = row(Space::Sm)?;
       line.insert(&glyph(path)?, None);
       line.insert(&text(note, TextStyle::Muted)?, None);
@@ -1262,15 +1284,43 @@ pub enum DetailsState<'a> {
 const STEAM_BLUE: u32 = 0x1A_9F_FF;
 const XBOX_GREEN: u32 = 0x10_7C_10;
 
-/// About how tall the details view's lines are, in pixels, for sizing the
-/// frame around them: a heading line, a body line, a badge row, and the gap
-/// between items.
-const HEADING_LINE_PX: u32 = 24;
-const BODY_LINE_PX: u32 = 20;
-const BADGE_ROW_PX: u32 = 22;
-const ITEM_GAP_PX: u32 = 8;
-/// The padding above and below a frame's content.
-const FRAME_PAD_PX: u32 = 8;
+/// How wide Sunbird draws an icon, in pixels.
+const ICON_PX: u32 = 20;
+
+/// The least room between a frame's line and its content, above and below:
+/// the frame's own pieces already leave a little.
+const FRAME_PAD_PX: u32 = 4;
+/// The stats' accents: played, picked, shown.
+const STAT_COLORS: [u32; 3] = [0x94_9C_F7, 0x57_F2_87, 0xFE_E7_5C];
+/// The badge on a stat its game leads.
+const STAT_LEAD: u32 = 0xF0_B2_3A;
+
+/// A frame's height in pieces for content at most `px` tall, and how far
+/// down to start every pane's content so the tallest sits in the middle
+/// (each pane also starts with a 1px line, for its width).
+const fn fit(px: u32) -> (u32, u32) {
+   let tall = frame_tall(px + 1 + FRAME_PAD_PX * 2);
+   (tall, (tall * PIECE_PX - px - 1) / 2)
+}
+
+/// `content`, `top` pixels down.
+fn lowered(content: &Node, top: u32) -> Result<Node, String> {
+   let column = aligned_column(Space::None, Align::Start)?;
+   column.insert(&spacer(0, top)?, None);
+   column.insert(content, None);
+   Ok(column)
+}
+
+/// `count` items' heights in `heights`, with `gap` between each.
+fn stacked(heights: &[u32], gap: u32) -> u32 {
+   let count = u32::try_from(heights.len()).unwrap_or(0);
+   heights.iter().sum::<u32>() + gap * count.saturating_sub(1)
+}
+
+/// How many lines `text` has.
+fn line_count(text: &str) -> u32 {
+   u32::try_from(text.lines().count()).unwrap_or(1).max(1)
+}
 
 /// A game's developer, publisher and release date, those it has: labels in
 /// one column and values in the next, each one line, so they stay level.
@@ -1297,8 +1347,8 @@ fn facts_grid(details: &Details) -> Result<Option<(Node, u32)>, String> {
    }
    grid.insert(&labels, None);
    grid.insert(&values, None);
-   let rows = u32::try_from(facts.len()).unwrap_or(3);
-   Ok(Some((grid, rows * BODY_LINE_PX)))
+   let line = lines_px(1, BODY_LINE);
+   Ok(Some((grid, stacked(&vec![line; facts.len()], GAP_XS))))
 }
 
 /// A game's genres as grey pills, a few at most.
@@ -1328,25 +1378,34 @@ fn genre_pills(genres: &str) -> Result<Option<Node>, String> {
    Ok((used > 0).then_some(pills))
 }
 
-/// The details view's info pane: the name and where the details came from,
-/// the genres, the facts, the description and the ID, with about how tall
-/// it all is (px).
+/// The details view's info pane: the game's logo, its name and where the
+/// details came from, the genres, the facts, the description and the ID,
+/// with how tall it all is (px).
 fn details_info(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), String> {
    let info = aligned_column(Space::Sm, Align::Start)?;
-   info.insert(&spacer(0, FRAME_PAD_PX - ITEM_GAP_PX / 2)?, None);
+   let mut heights = Vec::new();
+   let ready = match details {
+      DetailsState::Ready(details) => Some(*details),
+      _ => None,
+   };
+   if let Some((url, w, h)) = ready
+      .and_then(|details| details.logo.clone())
+      .and_then(|(url, w, h)| logo_size(w, h).map(|(w, h)| (url, w, h)))
+   {
+      info.insert(&picture(url, w, h)?, None);
+      heights.push(h);
+   }
    // Narrower when the STEAM or XBOX badge goes beside it.
-   let badged = matches!(details, DetailsState::Ready(details) if !details.source.is_empty());
+   let badged = ready.is_some_and(|details| !details.source.is_empty());
    let room = if badged {
       DETAILS_HEADING_PX - SOURCE_BADGE_PX
    } else {
       DETAILS_HEADING_PX
    };
    let name = wrap(game.display_name(), room, 2);
-   let mut tall =
-      FRAME_PAD_PX * 2 + HEADING_LINE_PX * u32::try_from(name.lines().count()).unwrap_or(2);
    let title = row(Space::Sm)?;
    title.insert(&text(&name, TextStyle::Heading)?, None);
-   if let DetailsState::Ready(details) = details {
+   if let Some(details) = ready {
       match details.source {
          "Steam" => title.insert(&badge("STEAM", STEAM_BLUE)?, None),
          "Xbox Store" => title.insert(&badge("XBOX", XBOX_GREEN)?, None),
@@ -1354,24 +1413,26 @@ fn details_info(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), 
       }
    }
    info.insert(&title, None);
+   heights.push(lines_px(line_count(&name), HEADING_LINE).max(BADGE_PX));
    let mut add = |node: &Node, px: u32| {
       info.insert(node, None);
-      tall += ITEM_GAP_PX + px;
+      heights.push(px);
    };
+   let one_line = lines_px(1, BODY_LINE);
    match details {
-      DetailsState::Loading => add(&text("Loading details…", TextStyle::Muted)?, BODY_LINE_PX),
+      DetailsState::Loading => add(&text("Loading details…", TextStyle::Muted)?, one_line),
       DetailsState::Failed => {
          add(
             &text(
                "Couldn't load the details. Go back and try again in a moment.",
                TextStyle::Muted,
             )?,
-            BODY_LINE_PX,
+            one_line,
          );
       },
       DetailsState::Ready(details) => {
          if let Some(pills) = genre_pills(&details.genres)? {
-            add(&pills, BADGE_ROW_PX);
+            add(&pills, BADGE_PX);
          }
          if let Some((grid, px)) = facts_grid(details)? {
             add(&grid, px);
@@ -1381,15 +1442,18 @@ fn details_info(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), 
          } else {
             wrap(&details.description, DETAILS_TEXT_PX, DETAILS_LINES)
          };
-         let lines = u32::try_from(description.lines().count()).unwrap_or(1);
-         add(&text(&description, TextStyle::Body)?, lines * BODY_LINE_PX);
+         let lines = line_count(&description);
+         add(
+            &text(&description, TextStyle::Body)?,
+            lines_px(lines, BODY_LINE),
+         );
       },
    }
    add(
       &text(&format!("ID {}", game.id), TextStyle::Muted)?,
-      BODY_LINE_PX,
+      one_line,
    );
-   Ok((info, tall))
+   Ok((info, stacked(&heights, GAP_SM)))
 }
 
 /// The frame's height in pieces for content about `px` tall.
@@ -1425,97 +1489,240 @@ fn spread(left: &Node, left_px: u32, right: &Node, right_px: u32) -> Result<Node
    unstretched(&line)
 }
 
-/// A row of the details view's buttons, and about how wide it is.
-fn button_group(buttons: &[(u32, &str, ButtonStyle)]) -> Result<(Node, u32), String> {
+/// A row of the details view's buttons, each after its store's logo when
+/// it has one, and about how wide it is.
+fn button_group(buttons: &[(u32, &str, ButtonStyle, Option<bool>)]) -> Result<(Node, u32), String> {
    let group = row(Space::Xs)?;
    let mut px = 0;
-   for (at, (tag, label, style)) in buttons.iter().enumerate() {
+   for (at, (tag, label, style, logo)) in buttons.iter().enumerate() {
+      if at > 0 {
+         // A wider gap before a logo, so it reads as its button's.
+         let gap = if logo.is_some() { GAP_MD } else { 0 };
+         group.insert(&spacer(gap, 0)?, None);
+         px += GAP_XS * 2 + gap;
+      }
+      if let Some(steam) = logo {
+         group.insert(&icon_node(store_logo(*steam))?, None);
+         px += ICON_PX + GAP_XS;
+      }
       group.insert(&details_button(*tag, label, *style)?, None);
-      px += button_px(label) + if at > 0 { 4 } else { 0 };
+      px += button_px(label);
    }
    Ok((group, px))
 }
 
-/// The stats of a game, in three panes of one frame, each with its icon:
-/// how often it was played, picked, and how long it showed.
-fn stats_frame(stats: Stats) -> Result<Node, String> {
+/// Where this game stands among every game with a stat: its place by one
+/// stat and how many games have that stat at all, if it has it.
+#[derive(Clone, Copy, Default)]
+pub struct Standing {
+   place: usize,
+   of:    usize,
+}
+
+/// The stats of a game, in three panes of one frame, each with its icon, its
+/// value in its colour, what it counts, and where the game stands by it.
+fn stats_frame(stats: Stats, standings: [Option<Standing>; 3]) -> Result<Node, String> {
    let tiles = [
       (JOYSTICK, stats.played.to_string(), "Times played"),
       (PEN, stats.set.to_string(), "Times set as your game"),
       (CLOCK, shown_time(stats.shown_ms), "Shown as your status"),
    ];
+   let heading = lines_px(1, HEADING_LINE);
+   let body = lines_px(1, BODY_LINE);
+   let words_px = stacked(&[heading, body, BADGE_PX], GAP_XS);
+   let (tall, top) = fit(words_px);
    let mut panes = Vec::with_capacity(tiles.len());
-   for ((path, value, label), wide) in tiles.iter().zip(STAT_PANES) {
-      let words = column(Space::None)?;
-      words.insert(&text(value, TextStyle::Heading)?, None);
+   for (at, ((path, value, label), wide)) in tiles.iter().zip(STAT_PANES).enumerate() {
+      let words = aligned_column(Space::Xs, Align::Start)?;
+      words.insert(
+         &colored(value, TextStyle::Heading, Some(STAT_COLORS[at]))?,
+         None,
+      );
       words.insert(&text(label, TextStyle::Muted)?, None);
+      let standing = standings[at];
+      let (note, color) = match standing {
+         Some(Standing { of: 1, .. }) => ("ONLY GAME SO FAR".to_owned(), STAT_LEAD),
+         Some(Standing { place: 1, .. }) => ("TOP OF YOUR GAMES".to_owned(), STAT_LEAD),
+         Some(Standing { place, of }) => (format!("#{place} OF {of} GAMES"), PREVIEW_PILL),
+         None => ("NOT YET".to_owned(), PREVIEW_PILL),
+      };
+      words.insert(&badge(&note, color)?, None);
       let tile = row(Space::Md)?;
       tile.insert(&glyph(path)?, None);
       tile.insert(&words, None);
-      let padded = column(Space::None)?;
-      padded.insert(&spacer(0, FRAME_PAD_PX)?, None);
-      padded.insert(&unstretched(&tile)?, None);
-      // The first pane starts on the frame's flush left side, like the top
-      // frame's.
-      let pad = if panes.is_empty() {
-         LIVE_X - PIECE_PX + 8
-      } else {
-         STATUS_X
-      };
-      panes.push((pane(&padded, pad)?, wide));
+      panes.push((pane(&lowered(&unstretched(&tile)?, top)?, PANE_PAD)?, wide));
    }
-   framed_split(
-      &panes,
-      frame_tall(FRAME_PAD_PX + HEADING_LINE_PX + BODY_LINE_PX + FRAME_PAD_PX),
-      Paint::Faint,
-   )
+   framed_split(&panes, tall, Paint::Faint)
 }
 
 /// The "at a glance" pane beside the info: the store's facts, each a small
-/// label over its value, and about how tall it is (px).
+/// label over its value, and how tall it is (px).
 fn glance_pane(details: &DetailsState<'_>) -> Result<(Node, u32), String> {
-   let glance = aligned_column(Space::Md, Align::Start)?;
-   glance.insert(&spacer(0, FRAME_PAD_PX - 6)?, None);
-   let mut tall = FRAME_PAD_PX * 2;
+   let glance = aligned_column(Space::Sm, Align::Start)?;
    glance.insert(&text("AT A GLANCE", TextStyle::Label)?, None);
-   tall += BODY_LINE_PX;
+   let mut heights = vec![lines_px(1, LABEL_LINE)];
    let facts = match details {
       DetailsState::Ready(details) => details.glance.as_slice(),
       _ => &[],
    };
    if facts.is_empty() {
       glance.insert(&text("Nothing from the stores.", TextStyle::Muted)?, None);
-      tall += ITEM_GAP_PX + BODY_LINE_PX;
+      heights.push(lines_px(1, BODY_LINE));
    }
    for (label, value) in facts {
       let fact = column(Space::None)?;
       fact.insert(&colored(label, TextStyle::Muted, Some(GREY))?, None);
       let value = wrap(value, GLANCE_TEXT_PX, 2);
-      let lines = u32::try_from(value.lines().count()).unwrap_or(2);
       fact.insert(&text(&value, TextStyle::Body)?, None);
       glance.insert(&fact, None);
-      tall += 12 + BODY_LINE_PX * (1 + lines);
+      heights.push(lines_px(1, BODY_LINE) + lines_px(line_count(&value), BODY_LINE));
    }
-   Ok((glance, tall))
+   Ok((glance, stacked(&heights, GAP_SM)))
+}
+
+/// Where the details came from, in the same style as the about section's
+/// notes: an icon and a muted line each.
+fn sources_note(details: &DetailsState<'_>) -> Result<Node, String> {
+   let mut stores = Vec::new();
+   if let DetailsState::Ready(details) = details {
+      // The stores that filled something in, not those only linked to.
+      if details.source == "Steam" {
+         stores.push("Steam");
+      }
+      if details.source == "Xbox Store" || details.xbox_art {
+         stores.push("the Xbox Store");
+      }
+   }
+   stores.push("Discord");
+   let from = match stores.as_slice() {
+      [only] => (*only).to_owned(),
+      [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+      [] => String::new(),
+   };
+   let notes = [
+      (
+         INFO,
+         format!("Game details and art from {from}. Store logos are trademarks of their owners."),
+      ),
+      (
+         CLOCK,
+         "Your stats are counted by this plugin, on this device.".to_owned(),
+      ),
+   ];
+   let block = aligned_column(Space::Xs, Align::Start)?;
+   for (path, note) in notes {
+      let line = row(Space::Sm)?;
+      line.insert(&glyph(path)?, None);
+      line.insert(&text(&note, TextStyle::Muted)?, None);
+      block.insert(&line, None);
+   }
+   Ok(block)
+}
+
+/// The poster, the info and the facts at a glance, in one frame like the
+/// top one, the tallest in the middle and the rest level with it.
+fn info_frame(
+   game: &Game,
+   art: Option<&(String, bool)>,
+   details: &DetailsState<'_>,
+) -> Result<Node, String> {
+   let (info, info_px) = details_info(game, details)?;
+   let (glance, glance_px) = glance_pane(details)?;
+   let poster = aligned_column(Space::None, Align::Start)?;
+   let (art_w, art_h) = match art {
+      Some((url, true)) => {
+         poster.insert(
+            &picture(url.clone(), DETAILS_POSTER_W, DETAILS_POSTER_H)?,
+            None,
+         );
+         (DETAILS_POSTER_W, DETAILS_POSTER_H)
+      },
+      Some((url, false)) => {
+         poster.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None);
+         (DETAILS_ICON, DETAILS_ICON)
+      },
+      None => (DETAILS_ICON, 0),
+   };
+   let (tall, top) = fit(info_px.max(glance_px).max(art_h));
+   let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w) / 2;
+   framed_split(
+      &[
+         (
+            pane(&lowered(&poster, top)?, poster_pad)?,
+            DETAILS_POSTER_PANE,
+         ),
+         (pane(&lowered(&info, top)?, PANE_PAD)?, DETAILS_INFO_PANE),
+         (pane(&lowered(&glance, top)?, PANE_PAD)?, GLANCE_PANE),
+      ],
+      tall,
+      Paint::Faint,
+   )
+}
+
+/// Load and Remove on the left, the store pages on the right, on one line.
+fn button_line(ready: Option<&Details>) -> Result<Node, String> {
+   let (actions, actions_px) = button_group(&[
+      (
+         DETAILS_LOAD,
+         "Load custom game activity",
+         ButtonStyle::Primary,
+         None,
+      ),
+      (
+         DETAILS_REMOVE,
+         "Remove from recent",
+         ButtonStyle::Secondary,
+         None,
+      ),
+   ])?;
+   let mut stores = Vec::new();
+   if let Some(details) = ready {
+      if !details.steam_id.is_empty() {
+         stores.push((
+            DETAILS_STEAM,
+            "Steam Store Page",
+            ButtonStyle::Secondary,
+            Some(true),
+         ));
+      }
+      if !details.xbox_id.is_empty() {
+         stores.push((
+            DETAILS_XBOX,
+            "Xbox Store Page",
+            ButtonStyle::Secondary,
+            Some(false),
+         ));
+      }
+   }
+   if stores.is_empty() {
+      return unstretched(&actions);
+   }
+   let (pages, pages_px) = button_group(&stores)?;
+   spread(&actions, actions_px, &pages, pages_px)
 }
 
 /// A game's details, in place of the menu's sections, laid out like a store
-/// page: Back on the right, its banner, its poster beside its name, genres,
-/// facts and description and the store's facts at a glance, in one frame,
-/// its buttons (Load and Remove on the left, its store pages on the right),
-/// its stats, and its screenshots.
+/// page: Back on the right, its banner, its poster beside its logo, name,
+/// genres, facts and description and the store's facts at a glance, in one
+/// frame, its buttons (Load and Remove on the left, its store pages on the
+/// right), its stats, its screenshots, and where it all came from.
 fn details_view(
    game: &Game,
    art: Option<&(String, bool)>,
    stats: Stats,
+   standings: [Option<Standing>; 3],
    details: &DetailsState<'_>,
 ) -> Result<Node, String> {
    let view = column(Space::Lg)?;
-   let (back, back_px) = button_group(&[(DETAILS_BACK, "Back", ButtonStyle::Secondary)])?;
+   let (back, back_px) = button_group(&[(DETAILS_BACK, "Back", ButtonStyle::Secondary, None)])?;
+   let title = "Game Details";
+   let heading = row(Space::Sm)?;
+   heading.insert(&text(title, TextStyle::Heading)?, None);
+   heading.insert(&badge("BETA", crate::layout::BLURPLE)?, None);
    view.insert(
       &spread(
-         &text("Game Details", TextStyle::Heading)?,
-         heading_px("Game Details"),
+         &heading,
+         heading_px(title) + GAP_SM + pill_px("BETA"),
          &back,
          back_px,
       )?,
@@ -1532,64 +1739,11 @@ fn details_view(
       );
    }
 
-   // The poster, the info and the facts at a glance, in one frame like the
-   // top one.
-   let (info, info_px) = details_info(game, details)?;
-   let (glance, glance_px) = glance_pane(details)?;
-   let poster = aligned_column(Space::None, Align::Start)?;
-   poster.insert(&spacer(0, FRAME_PAD_PX)?, None);
-   let (art_w, art_h) = match art {
-      Some((url, true)) => {
-         poster.insert(
-            &picture(url.clone(), DETAILS_POSTER_W, DETAILS_POSTER_H)?,
-            None,
-         );
-         (DETAILS_POSTER_W, DETAILS_POSTER_H)
-      },
-      Some((url, false)) => {
-         poster.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None);
-         (DETAILS_ICON, DETAILS_ICON)
-      },
-      None => (DETAILS_ICON, 0),
-   };
-   let tall = frame_tall(info_px.max(glance_px).max(art_h + FRAME_PAD_PX * 2));
-   let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w) / 2;
-   view.insert(
-      &framed_split(
-         &[
-            (pane(&poster, poster_pad)?, DETAILS_POSTER_PANE),
-            (pane(&info, STATUS_X)?, DETAILS_INFO_PANE),
-            (pane(&glance, STATUS_X)?, GLANCE_PANE),
-         ],
-         tall,
-         Paint::Faint,
-      )?,
-      None,
-   );
-
-   // Load and Remove on the left, the store pages on the right.
-   let (actions, actions_px) = button_group(&[
-      (DETAILS_LOAD, "Load", ButtonStyle::Primary),
-      (DETAILS_REMOVE, "Remove", ButtonStyle::Secondary),
-   ])?;
-   let mut stores = Vec::new();
-   if let Some(details) = ready {
-      if !details.steam_id.is_empty() {
-         stores.push((DETAILS_STEAM, "Steam Store Page", ButtonStyle::Secondary));
-      }
-      if !details.xbox_id.is_empty() {
-         stores.push((DETAILS_XBOX, "Xbox Store Page", ButtonStyle::Secondary));
-      }
-   }
-   if stores.is_empty() {
-      view.insert(&unstretched(&actions)?, None);
-   } else {
-      let (pages, pages_px) = button_group(&stores)?;
-      view.insert(&spread(&actions, actions_px, &pages, pages_px)?, None);
-   }
+   view.insert(&info_frame(game, art, details)?, None);
+   view.insert(&button_line(ready)?, None);
 
    view.insert(&frame_title("Your Stats")?, None);
-   view.insert(&stats_frame(stats)?, None);
+   view.insert(&stats_frame(stats, standings)?, None);
 
    if let Some(details) = ready.filter(|details| !details.screenshots.is_empty()) {
       view.insert(&frame_title("Screenshots")?, None);
@@ -1597,19 +1751,40 @@ fn details_view(
       for url in details.screenshots.iter().take(SCREENSHOTS) {
          strip.insert(&picture(url.clone(), SCREENSHOT_W, SCREENSHOT_H)?, None);
       }
-      let padded = column(Space::None)?;
-      padded.insert(&spacer(0, FRAME_PAD_PX)?, None);
-      padded.insert(&unstretched(&strip)?, None);
+      let (tall, top) = fit(SCREENSHOT_H);
       view.insert(
          &framed_split(
-            &[(pane(&padded, LIVE_X - PIECE_PX + 8)?, SHOTS_PANE)],
-            frame_tall(SCREENSHOT_H + FRAME_PAD_PX * 2),
+            &[(
+               pane(&lowered(&unstretched(&strip)?, top)?, PANE_PAD)?,
+               SHOTS_PANE,
+            )],
+            tall,
             Paint::Faint,
          )?,
          None,
       );
    }
+   view.insert(&sources_note(details)?, None);
    Ok(view)
+}
+
+/// Where the game `id` stands by each stat among every game that has it.
+fn standings(all: &BTreeMap<String, Stats>, id: &str) -> [Option<Standing>; 3] {
+   let measures: [fn(&Stats) -> u64; 3] = [
+      |stats| u64::from(stats.played),
+      |stats| u64::from(stats.set),
+      |stats| stats.shown_ms,
+   ];
+   measures.map(|measure| {
+      let mine = all.get(id).map_or(0, measure);
+      if mine == 0 {
+         return None;
+      }
+      let counted = all.values().map(measure).filter(|&value| value > 0);
+      let of = counted.clone().count();
+      let place = 1 + counted.filter(|&value| value > mine).count();
+      Some(Standing { place, of })
+   })
 }
 
 /// Shows the details of the game in `page.viewing` in place of the menu's
@@ -1640,7 +1815,8 @@ pub fn show_details() {
          },
       };
       let stats = state.stats.get(&game.id).copied().unwrap_or_default();
-      let view = match details_view(&game, art.as_ref(), stats, &details) {
+      let standings = standings(&state.stats, &game.id);
+      let view = match details_view(&game, art.as_ref(), stats, standings, &details) {
          Ok(view) => view,
          Err(err) => {
             write(Level::Warn, &format!("details: {err}"));

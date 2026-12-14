@@ -194,11 +194,13 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
          Ok(Some(found)) => {
             match &mut details {
                Some(steam) => {
-                  if steam.banner.is_empty() {
+                  if steam.banner.is_empty() && !found.banner.is_empty() {
                      steam.banner = found.banner;
+                     steam.xbox_art = true;
                   }
-                  if steam.poster.is_empty() {
+                  if steam.poster.is_empty() && !found.poster.is_empty() {
                      steam.poster = found.poster;
+                     steam.xbox_art = true;
                   }
                },
                None => details = Some(found),
@@ -309,6 +311,12 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
       Ok(art) => (art, None),
       Err(err) => ((String::new(), String::new()), Some(err)),
    };
+   // Only a nicety: a logo that won't load doesn't make the rest worth
+   // asking for again.
+   let logo = steam_logo(id).await.unwrap_or_else(|err| {
+      write(Level::Debug, &format!("logo {id}: {err}"));
+      None
+   });
    let glance = steam_glance(&info);
    let details = Details {
       description: plain_text(&field(&info, "short_description")),
@@ -319,6 +327,8 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
       screenshots,
       banner,
       poster,
+      logo,
+      xbox_art: false,
       glance,
       steam_id: id.to_owned(),
       xbox_id: String::new(),
@@ -407,6 +417,43 @@ async fn steam_art(id: &str) -> Result<(String, String), String> {
       }
    };
    Ok((art("library_hero"), art("library_capsule")))
+}
+
+/// Steam's transparent wordmark logo for app `id` and its size, if it has
+/// one. Only the start of the file is asked for: a PNG's size is in its
+/// first 24 bytes. Some newer apps keep their art in hashed folders and
+/// have no logo at this address (3527290, say): they show their name alone.
+async fn steam_logo(id: &str) -> Result<Option<(String, u32, u32)>, String> {
+   let url = format!("{STEAM_ASSETS}/steam/apps/{id}/logo.png");
+   let response = fetch(Request {
+      method:  Method::Get,
+      url:     url.clone(),
+      headers: vec![("Range".to_owned(), "bytes=0-32".to_owned())],
+      body:    None,
+   })
+   .await
+   .map_err(|err| {
+      write(Level::Debug, &format!("logo: {err:?}"));
+      "couldn't load the logo".to_owned()
+   })?;
+   // Steam answers a missing logo with 403 or 404.
+   if matches!(response.status, 403 | 404) {
+      return Ok(None);
+   }
+   if response.status >= 400 {
+      return Err(format!("HTTP {}", response.status));
+   }
+   Ok(png_size(&response.body).map(|(width, height)| (url, width, height)))
+}
+
+/// A PNG's width and height, from its first 24 bytes.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+   let header = bytes.get(..24)?;
+   if header.get(..8)? != b"\x89PNG\r\n\x1a\n" || header.get(12..16)? != b"IHDR" {
+      return None;
+   }
+   let read = |at: usize| Some(u32::from_be_bytes(header.get(at..at + 4)?.try_into().ok()?));
+   Some((read(16)?, read(20)?))
 }
 
 /// `n` with thousands separated by commas: "164,228".
@@ -588,6 +635,8 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       screenshots,
       banner,
       poster,
+      logo: None,
+      xbox_art: false,
       glance,
       steam_id: String::new(),
       xbox_id: id.to_owned(),
@@ -1144,4 +1193,22 @@ async fn box_art_for(mut game: Game) -> Result<Option<BoxArt>, String> {
    };
    let asset = external_asset(&game.id, &url).await;
    Ok(Some(BoxArt { url, asset }))
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn reads_png_sizes() {
+      let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+      png.extend_from_slice(&640u32.to_be_bytes());
+      png.extend_from_slice(&98u32.to_be_bytes());
+      assert_eq!(png_size(&png), Some((640, 98)));
+      assert_eq!(png_size(&png[..20]), None);
+      assert_eq!(png_size(b"GIF89a not a png at all..."), None);
+      assert_eq!(thousands(164_228), "164,228");
+      assert_eq!(thousands(999), "999");
+      assert_eq!(thousands(1_000_000), "1,000,000");
+   }
 }

@@ -316,6 +316,11 @@ pub fn pane(content: &Node, pad: u32) -> Result<Node, String> {
    Ok(padded)
 }
 
+/// An icon made elsewhere, like a store's logo.
+pub fn icon_node(icon: Icon) -> Result<Node, String> {
+   node(STATIC, &Component::Icon(icon))
+}
+
 pub fn glyph(path: &str) -> Result<Node, String> {
    node(STATIC, &Component::Icon(icon(path)))
 }

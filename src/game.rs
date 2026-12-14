@@ -78,6 +78,11 @@ pub struct Details {
    pub banner:      String,
    /// A tall 2:3 poster, or empty.
    pub poster:      String,
+   /// The game's transparent wordmark logo and its size in pixels, if it has
+   /// one.
+   pub logo:        Option<(String, u32, u32)>,
+   /// Whether the Xbox Store filled in art Steam didn't have.
+   pub xbox_art:    bool,
    /// The store's facts at a glance (score, reviews, price, ...), as label
    /// and value, those it has.
    pub glance:      Vec<(String, String)>,

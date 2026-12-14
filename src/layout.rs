@@ -270,9 +270,57 @@ const _: () = assert!(
 /// shape (1920x620).
 pub const BANNER_W: u32 = 910;
 pub const BANNER_H: u32 = 294;
+/// The padding on a details frame pane's left, in pixels (the frame's own
+/// line already leaves room above and below).
+pub const PANE_PAD: u32 = 12;
 /// How wide the details view's text runs, in pixels: the info pane less its
 /// padding and a little room.
-pub const DETAILS_TEXT_PX: u32 = DETAILS_INFO_PANE * PIECE_PX - STATUS_X - 24;
+pub const DETAILS_TEXT_PX: u32 = DETAILS_INFO_PANE * PIECE_PX - PANE_PAD - 16;
+/// The largest a game's wordmark logo is drawn, in pixels, keeping its
+/// shape.
+pub const LOGO_MAX_W: u32 = 360;
+pub const LOGO_MAX_H: u32 = 80;
+
+/// How tall Sunbird draws its text and badges, in half pixels (a line is the
+/// font size plus 5px: body 13.5px, heading 17px, label 12px), and the 2px
+/// between the lines of one text.
+pub const BODY_LINE: u32 = 37;
+pub const HEADING_LINE: u32 = 44;
+pub const LABEL_LINE: u32 = 34;
+const LINE_GAP: u32 = 4;
+/// A Discord badge pill's height, in pixels.
+pub const BADGE_PX: u32 = 16;
+/// Sunbird's spacing scale, in pixels (`Space::Xs` to `Space::Md`).
+pub const GAP_XS: u32 = 4;
+pub const GAP_SM: u32 = 8;
+pub const GAP_MD: u32 = 12;
+
+/// How tall a text of `lines` lines of `line` half pixels each is, in
+/// pixels, rounded up.
+pub const fn lines_px(lines: u32, line: u32) -> u32 {
+   if lines == 0 {
+      0
+   } else {
+      (lines * line + (lines - 1) * LINE_GAP).div_ceil(2)
+   }
+}
+
+/// The size to draw a `width` x `height` logo at: as large as fits
+/// [`LOGO_MAX_W`] x [`LOGO_MAX_H`], never larger than half its own size (its
+/// pixels are drawn two to one, for sharp high-DPI screens), keeping its shape.
+pub fn logo_size(width: u32, height: u32) -> Option<(u32, u32)> {
+   if width == 0 || height == 0 {
+      return None;
+   }
+   let (w, h) = (u64::from(width), u64::from(height));
+   // The largest scale (as a fraction over `w * h`) that fits both limits.
+   let by_width = u64::from(LOGO_MAX_W.min(width / 2)) * h;
+   let by_height = u64::from(LOGO_MAX_H.min(height / 2)) * w;
+   let scaled = by_width.min(by_height);
+   let draw_w = u32::try_from(scaled / h).ok()?;
+   let draw_h = u32::try_from(scaled / w).ok()?;
+   (draw_w > 0 && draw_h > 0).then_some((draw_w, draw_h))
+}
 /// The same room for the game's name, drawn as a heading (17px against body
 /// text's 13.5px, so each letter is wider than `width_px` reckons).
 pub const DETAILS_HEADING_PX: u32 = DETAILS_TEXT_PX * 27 / 34;
@@ -300,7 +348,7 @@ pub const DETAILS_POSTER_W: u32 = 160;
 pub const DETAILS_POSTER_H: u32 = 240;
 pub const DETAILS_ICON: u32 = 128;
 /// How wide the "at a glance" pane's text may run, in pixels.
-pub const GLANCE_TEXT_PX: u32 = GLANCE_PANE * PIECE_PX - STATUS_X - 8;
+pub const GLANCE_TEXT_PX: u32 = GLANCE_PANE * PIECE_PX - PANE_PAD - 8;
 
 /// About how wide `label` is drawn as a heading (17px against body text's
 /// 13.5px), in pixels.
@@ -512,6 +560,31 @@ mod tests {
       let wide = wrap(&"游".repeat(40), 200, 10);
       assert!(wide.lines().all(fits_room));
       assert!(room / (2.0 * UNIT_PX) >= wide.lines().next().unwrap().chars().count() as f32);
+   }
+
+   #[test]
+   fn text_heights_follow_sunbird() {
+      assert_eq!(lines_px(0, BODY_LINE), 0);
+      // 13.5px + 5, rounded up.
+      assert_eq!(lines_px(1, BODY_LINE), 19);
+      // Two lines and the 2px between them: 18.5 * 2 + 2.
+      assert_eq!(lines_px(2, BODY_LINE), 39);
+      assert_eq!(lines_px(1, HEADING_LINE), 22);
+      assert_eq!(lines_px(1, LABEL_LINE), 17);
+   }
+
+   #[test]
+   fn logos_keep_their_shape() {
+      // Elden Ring's 640x98: as wide as allowed, its shape kept.
+      assert_eq!(logo_size(640, 98), Some((320, 49)));
+      // Balatro's 640x256: held to the height.
+      assert_eq!(logo_size(640, 256), Some((200, 80)));
+      // Portal's 640x50: thin, never past half its size.
+      assert_eq!(logo_size(640, 50), Some((320, 25)));
+      // A big one: limited by the width.
+      assert_eq!(logo_size(2000, 300), Some((360, 54)));
+      assert_eq!(logo_size(0, 10), None);
+      assert_eq!(logo_size(1, 1), None);
    }
 
    #[test]
