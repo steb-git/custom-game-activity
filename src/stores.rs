@@ -477,7 +477,26 @@ async fn logo_at(url: String) -> Result<Option<(String, u32, u32)>, String> {
    if response.status >= 400 {
       return Err(format!("HTTP {}", response.status));
    }
+   // Some games' logo is left blank (fully transparent), their art showing
+   // the name instead: such a file is a few hundred bytes, a real one tens
+   // of thousands.
+   let total = response
+      .headers
+      .iter()
+      .find(|(name, _)| name.eq_ignore_ascii_case("content-range"))
+      .and_then(|(_, range)| range_total(range));
+   if total.is_some_and(|bytes| bytes < BLANK_LOGO_BYTES) {
+      return Ok(None);
+   }
    Ok(png_size(&response.body).map(|(width, height)| (url, width, height)))
+}
+
+/// Below how many bytes a logo is taken to be blank.
+const BLANK_LOGO_BYTES: u64 = 2048;
+
+/// A file's whole size from a `Content-Range` header, like `bytes 0-32/724`.
+fn range_total(range: &str) -> Option<u64> {
+   range.rsplit_once('/')?.1.trim().parse().ok()
 }
 
 /// A PNG's width and height, from its first 24 bytes.
