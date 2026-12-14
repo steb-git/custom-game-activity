@@ -496,11 +496,30 @@ impl State {
       }
    }
 
-   /// Counts game `id` being picked as the custom game.
+   /// Counts game `id` being picked as the custom game, with the badge it
+   /// goes out with.
    pub fn count_set(&mut self, id: &str) {
       if valid_id(id) {
+         let slot = platform_slot(&self.config.platform);
          let stats = self.stats.entry(id.to_owned()).or_default();
          stats.set = stats.set.saturating_add(1);
+         if let Some(at) = slot {
+            stats.platforms[at] = stats.platforms[at].saturating_add(1);
+         }
+         save_stats(&self.stats);
+      }
+   }
+
+   /// Counts the badge just picked for the custom game, if there is one.
+   pub fn count_platform(&mut self) {
+      let Some(id) = self.config.active_id().map(str::to_owned) else {
+         return;
+      };
+      if let Some(at) = platform_slot(&self.config.platform)
+         && valid_id(&id)
+      {
+         let stats = self.stats.entry(id).or_default();
+         stats.platforms[at] = stats.platforms[at].saturating_add(1);
          save_stats(&self.stats);
       }
    }
@@ -600,9 +619,31 @@ pub fn load_small_posters() -> BTreeMap<String, String> {
 /// one (ms). Counted from the version that added them.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Stats {
-   pub played:   u32,
-   pub set:      u32,
-   pub shown_ms: u64,
+   pub played:    u32,
+   pub set:       u32,
+   pub shown_ms:  u64,
+   /// How often each of [`PLATFORMS`] was its badge when it was set or the
+   /// badge changed while it was the custom game, in that list's order.
+   pub platforms: [u32; PLATFORMS.len()],
+}
+
+impl Stats {
+   /// The badge this game was set with most (the first of a tie), and how
+   /// often.
+   pub fn top_platform(&self) -> Option<(&'static str, u32)> {
+      let (at, &count) = self
+         .platforms
+         .iter()
+         .enumerate()
+         .rev()
+         .max_by_key(|(_, count)| **count)?;
+      (count > 0).then(|| (PLATFORMS[at].0, count))
+   }
+}
+
+/// Where `platform` is in [`PLATFORMS`].
+fn platform_slot(platform: &str) -> Option<usize> {
+   PLATFORMS.iter().position(|(value, _)| *value == platform)
 }
 
 pub fn load_stats() -> BTreeMap<String, Stats> {
@@ -613,10 +654,21 @@ pub fn load_stats() -> BTreeMap<String, Stats> {
          .map(|(id, value)| {
             let number = |key: &str| value.get(key).and_then(|n| n.unsigned()).unwrap_or(0);
             let count = |key: &str| u32::try_from(number(key)).unwrap_or(u32::MAX);
+            let mut platforms = [0; PLATFORMS.len()];
+            if let Some(map) = value.get("platforms") {
+               for (platform, n) in map.entries() {
+                  if let Some(at) = platform_slot(&platform) {
+                     platforms[at] = n
+                        .unsigned()
+                        .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
+                  }
+               }
+            }
             (id, Stats {
-               played:   count("played"),
-               set:      count("set"),
+               played: count("played"),
+               set: count("set"),
                shown_ms: number("shownMs"),
+               platforms,
             })
          })
          .collect()
@@ -627,8 +679,15 @@ pub fn save_stats(stats: &BTreeMap<String, Stats>) {
    let entries = stats
       .iter()
       .map(|(id, s)| {
+         let platforms = PLATFORMS
+            .iter()
+            .zip(s.platforms)
+            .filter(|(_, n)| *n > 0)
+            .map(|((value, _), n)| format!("{}:{n}", quote(value)))
+            .collect::<Vec<_>>()
+            .join(",");
          format!(
-            r#"{}:{{"played":{},"set":{},"shownMs":{}}}"#,
+            r#"{}:{{"played":{},"set":{},"shownMs":{},"platforms":{{{platforms}}}}}"#,
             quote(id),
             s.played,
             s.set,

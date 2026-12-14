@@ -452,6 +452,7 @@ fn set_platform(at: usize) {
       value.clone_into(&mut state.config.platform);
       if changed {
          state.config.box_art = box_art_by_default(value);
+         state.count_platform();
       }
       changed.then_some(state.config.box_art)
    })
