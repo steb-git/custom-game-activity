@@ -111,9 +111,9 @@ pub const STATUS_LABEL_W: u32 = 132;
 /// (about 136px) with a little room, and five to a row with the rules
 /// between them still fit the menu (about 910px).
 pub const TILE_W: u32 = 150;
-/// About how tall a grid tile's two name lines and buttons are, under its
-/// art (the width spacer adds a gap too).
-pub const TILE_TEXT_H: u32 = 84;
+/// About how tall a grid tile's two name lines and its two rows of buttons
+/// are, under its art (the width spacer adds a gap too).
+pub const TILE_TEXT_H: u32 = 116;
 /// About how many pixels one unit of [`char_units`] takes in Discord's body
 /// text, measured on the recents: "Crazy Taxi: World Tour" 125px, "Minecraft
 /// Dungeons II" 126px, "Street Fighter X Tekken" 134px and "Grand Theft

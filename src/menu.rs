@@ -169,10 +169,12 @@ pub const PLATFORM_BASE: u32 = 20;
 /// One per prediction under the search box.
 pub const PREDICT_BASE: u32 = 40;
 /// Load buttons: one per recent custom game, then one per recent game
-/// actually played. Remove buttons follow at `REMOVE_OFFSET` past them.
+/// actually played. Remove buttons follow at `REMOVE_OFFSET` past them,
+/// and View Game Page buttons at `PAGE_OFFSET`.
 pub const RECENT_BASE: u32 = 60;
 pub const PLAYED_BASE: u32 = 80;
 pub const REMOVE_OFFSET: u32 = 100;
+pub const PAGE_OFFSET: u32 = 200;
 /// How many games a grid row holds.
 const GRID_COLUMNS: u8 = 5;
 /// Text, icons and rows nothing listens to.
@@ -184,7 +186,8 @@ const _: () = assert!(
       && PREDICT_BASE as usize + PREDICTED <= RECENT_BASE as usize
       && RECENT_BASE as usize + RECENTS <= PLAYED_BASE as usize
       && PLAYED_BASE as usize + RECENTS <= (RECENT_BASE + REMOVE_OFFSET) as usize
-      && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= STATIC as usize
+      && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= (RECENT_BASE + PAGE_OFFSET) as usize
+      && (PLAYED_BASE + PAGE_OFFSET) as usize + RECENTS <= STATIC as usize
 );
 
 /// Which row of Status Details a [`StatusLine`] is.
@@ -1023,6 +1026,7 @@ fn tile(
    art: Option<&(String, bool)>,
    art_h: u32,
    buttons: &[Node],
+   page: &Node,
 ) -> Result<Node, String> {
    let item = aligned_column(Space::Xs, Align::Center)?;
    item.insert(&spacer(TILE_W, 0)?, None);
@@ -1056,11 +1060,16 @@ fn tile(
       name.insert(&text(&second, TextStyle::Body)?, None);
    }
    item.insert(&name, None);
+   // Load and Remove side by side, View Game Page under them across their
+   // width (the column stretches it).
+   let controls = column(Space::Xs)?;
    let line = row(Space::Xs)?;
    for button in buttons {
       line.insert(button, None);
    }
-   item.insert(&line, None);
+   controls.insert(&line, None);
+   controls.insert(page, None);
+   item.insert(&controls, None);
    Ok(item)
 }
 
@@ -1126,6 +1135,12 @@ fn shelf(
          &button_component("Remove", None, ButtonStyle::Secondary, false),
       )
    };
+   let page = |at: u32| {
+      node(
+         base + PAGE_OFFSET + at,
+         &button_component("View Game Page", None, ButtonStyle::Secondary, false),
+      )
+   };
 
    if grid {
       // Every tile's art takes the tallest's height.
@@ -1136,10 +1151,13 @@ fn shelf(
          .unwrap_or(POSTER_W);
       let mut tiles = Vec::with_capacity(games.len());
       for (at, (game, poster)) in (0u32..).zip(games) {
-         tiles.push(tile(game, poster.as_ref(), tallest, &[
-            load(at)?,
-            remove(at)?,
-         ])?);
+         tiles.push(tile(
+            game,
+            poster.as_ref(),
+            tallest,
+            &[load(at)?, remove(at)?],
+            &page(at)?,
+         )?);
       }
       // The art, the name and the buttons under it.
       block.insert(&grid_of(&tiles, tallest + TILE_TEXT_H)?, None);
@@ -1161,6 +1179,7 @@ fn shelf(
          line.insert(&info, None);
          line.insert(&load(at)?, None);
          line.insert(&remove(at)?, None);
+         line.insert(&page(at)?, None);
          list.insert(&line, None);
       }
       block.insert(&list, None);

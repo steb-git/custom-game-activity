@@ -25,6 +25,7 @@ use crate::{
       ENABLED,
       MANUAL_BUTTON,
       MANUAL_INPUT,
+      PAGE_OFFSET,
       PLATFORM_BASE,
       PLAYED_BASE,
       PREDICT_BASE,
@@ -101,6 +102,7 @@ use crate::{
          Component,
          Text,
          TextStyle,
+         open_url,
          toast,
       },
    },
@@ -648,6 +650,8 @@ pub async fn handle(tag: u32, event: Event) {
          set_activity_art(value != ACTIVITY_ICON);
          true
       },
+      // Opening a game's page changes nothing friends see.
+      (tag, Event::Press) if open_game_page(tag) => false,
       (tag, Event::Press) => {
          pressed(tag);
          true
@@ -662,6 +666,31 @@ pub async fn handle(tag: u32, event: Event) {
    fetch_box_art().await;
    // Then, if what friends see is now out of date, update it.
    apply_now().await;
+}
+
+/// Discord's page for application `id`, opened inside Discord (Sunbird hands
+/// `discord://` links to the running client).
+fn game_page_url(id: &str) -> String {
+   format!("discord://-/application-directory/{id}")
+}
+
+/// Opens the Discord page of the recent game whose View Game Page button
+/// `tag` is. Returns whether `tag` was one.
+fn open_game_page(tag: u32) -> bool {
+   let game = [RECENT_BASE, PLAYED_BASE]
+      .into_iter()
+      .find_map(|base| slot(tag, base + PAGE_OFFSET, RECENTS).map(|at| recent_at(base, at)));
+   let Some(game) = game else {
+      return false;
+   };
+   if let Some(game) = game {
+      let url = game_page_url(&game.id);
+      if let Err(err) = open_url(&url) {
+         write(Level::Warn, &format!("open {url}: {err:?}"));
+         toast("Couldn't open the game's page.");
+      }
+   }
+   true
 }
 
 /// A press on one of the menu's numbered buttons: a platform, a prediction,
