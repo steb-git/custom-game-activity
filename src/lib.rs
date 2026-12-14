@@ -163,11 +163,11 @@ const PRESENCE_HOOK: u32 = 0;
 // (the About line shows that one).
 #[cfg(not(test))]
 #[sunbird_sdk::plugin(
-   grants: [gateway_send, http, discord_write],
+   grants: [gateway_send, http, discord_read, discord_write],
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and \
                  custom titles",
-   version: "2.2.4",
+   version: "2.3.0",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
@@ -290,6 +290,9 @@ impl Plugin for CustomGameActivity {
          state.held(status.as_deref())
       })
       .flatten();
+      // Whether the update carries the custom game: before the status hold,
+      // which makes an update to send even when it doesn't.
+      let rewritten = out.is_some();
       // `payload` holds the rewritten update by now, if there is one.
       if let (Some(hold), Some(payload)) = (hold, &payload) {
          out = keep_status(payload, &hold).or(out);
@@ -302,7 +305,6 @@ impl Plugin for CustomGameActivity {
          .and_then(|status| status.text())
          .as_deref()
          != Some("invisible");
-      let rewritten = out.is_some();
       with(|state| {
          let showing = (rewritten && visible)
             .then(|| state.config.active_id().map(str::to_owned))

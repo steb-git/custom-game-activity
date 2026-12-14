@@ -18,6 +18,21 @@
 
 ---
 
+## What's new in 2.3
+
+Every recent game now has its own **Game Details** page, right inside the menu. Press **View Game Page** under a game in your recents and you get something like a store page: the game's banner, poster and logo, its genres, developer, publisher, release date and description, a few store facts at a glance, screenshots, and quick links to its store pages, Steam Community, PCGamingWiki and trailers. It also shows **your stats** for that game: how often you've played it, how often you've set it, how long it's been shown as your status, and which badge you set it with most.
+
+<!-- 📸 SCREENSHOT A · Game Details, top half.
+     Show: a Steam game with a wordmark logo (e.g. Left 4 Dead 2 or Balatro): the banner,
+     the poster with "Load custom game activity" / "Remove from recent" under it, the logo,
+     name, STEAM pill, genre pills, facts, description, and the "At a glance" pane with the icon. -->
+
+<!-- 📸 SCREENSHOT B · Game Details, bottom half.
+     Show: the four stat panes (Times played, Times set as your game, Shown as your status,
+     Platform set most) beside the Links pane, then the Screenshots row and the blurple
+     "Back to custom game activity settings" button. Ideally a game you've used a few times,
+     so the stats have numbers and pills like "TOP GAME". -->
+
 ## What's new in 2.0 (Rust edition)
 
 Version 2.0 is a full rewrite in Rust, and it feels like a different plugin. Instead of a long list of settings, everything now lives in one menu that opens with a single click from your account bar. You can see your activity card exactly as your friends will before it goes out, find games as you type, bring back recent picks in one click, and pick a console badge from a row of logos.
@@ -95,6 +110,33 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
        Optional second shot (side by side): the same recents as a List with Square art,
        to show off the Layout / Art switches. -->
 
+### 📖 **A details page for every game**
+
+  Press **View Game Page** under any game in your recents and the menu turns into a little store page for it (marked **BETA**). Up top: the game's banner, its poster, its logo (when the store has one) and name, with a **STEAM** or **XBOX** pill showing where the details came from. Then its genres, developer, publisher, release date and description, and an **At a glance** pane with things like its Metacritic score, Steam reviews, achievements, platforms and price. Further down are screenshots, and **Load custom game activity** / **Remove from recent** sit right under the poster.
+
+  The **Links** pane opens the game's **Steam Store Page** or **XBOX Store Page**, its **Steam Community** hub, its **PCGamingWiki** page, and **Trailers on YouTube** in your browser.
+
+  Details come from Steam first, then the XBOX Store, then Discord. Games that aren't on either store still get a page, with what Discord knows about them.
+
+<!-- 📸 SCREENSHOT C · The "View Game Page" button.
+     Show: a recents tile (Grid layout) with Load / Remove and the "View Game Page" button under them. -->
+
+<!-- 📸 SCREENSHOT D · Links pane (optional close-up).
+     Show: the Links pane with the Steam / XBOX logos beside each button. -->
+
+### 📊 **Your stats for each game**
+
+  Each game's page counts, on your device only:
+  - **Times played**: how often Discord saw you actually playing it.
+  - **Times set as your game**: how often you picked it here.
+  - **Shown as your status**: how long it's been on your profile as your custom game.
+  - **Platform set most**: the badge you used with it most, in that badge's colour with its logo.
+
+  Pills beside them show where the game stands among all your games, like **TOP GAME** or **#3 OF 8**.
+
+<!-- 📸 SCREENSHOT E · Stats close-up (optional).
+     Show: the four stat panes with real numbers, a "TOP GAME" pill and a coloured platform name (e.g. XBOX in green). -->
+
 ### 🆔 **Already know the game's ID? Skip the search**
 
   Every game on Discord has an Application ID. If you have one, paste it in and you're good to go.
@@ -124,7 +166,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ### 💾 **It remembers everything**
 
-  Close Discord, open it again, and your game, badge, title, recents and layout are all still there.
+  Close Discord, open it again, and your game, badge, title, recents, layout and stats are all still there.
 
 ---
 
@@ -188,7 +230,7 @@ When you install it, Sunbird lists four permissions. Here's what each one is for
 | Permission | Why the plugin needs it |
 |---|---|
 | **Gateway send** | Adds your chosen game to the status update Discord sends, and keeps your usual status in it while a change is being shown. This is the heart of the plugin. |
-| **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. |
+| **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. For a game's details page, it also loads the game's public store details from Steam (`store.steampowered.com`, `api.steampowered.com`) and the XBOX Store, its logo from Steam's CDN, and, for newer Steam games whose logo Steam only names in its app info, that app info from the public mirror `api.steamcmd.net`. |
 | **Discord read** | Reads which status you picked (Online, Idle, Do Not Disturb or Invisible) from your settings (`/users/@me/settings-proto/1`), so the plugin can put it back after showing a change. Nothing else is read. Sunbird always asks for it together with Discord write. |
 | **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and does the same once for each recent game's Steam poster, so Discord can serve it smaller in the menu. It also switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
 
@@ -203,7 +245,8 @@ The plugin doesn't ship any game art of its own. Everything you see is loaded fr
 | **Square** game icons (search suggestions, recents, the preview card and notifications) | Discord's own app icons, from Discord's CDN (`cdn.discordapp.com`) |
 | **Poster** art (the tall covers in recents) | First the Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`); for games it doesn't have, Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`). Only for games Discord links to those stores; anything else falls back to Discord's square icon. |
 | **Box art** (your activity and the preview card, with any badge except Desktop) | The Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`), only for games Discord links to the Xbox Store. Discord then serves it to your friends through its own image proxy. Anything else keeps Discord's square icon. |
-| Platform logos (XBOX, PlayStation, Meta, Android, Apple) | [Simple Icons](https://simpleicons.org), released under CC0 and built into the plugin |
+| **Game Details** page (banner, poster, logo, screenshots, description and facts) | Steam's public store data (`store.steampowered.com`, `api.steampowered.com`, images from `shared.akamai.steamstatic.com`), with the logo's file name for newer games from `api.steamcmd.net`; for games Steam doesn't have, the XBOX Store's public catalog; and Discord's own app details. Blank logos are skipped. |
+| Platform logos (XBOX, PlayStation, Meta, Android, Apple, Steam) | [Simple Icons](https://simpleicons.org), released under CC0 and built into the plugin |
 | Other menu icons (joystick, controller, clock and so on) | Drawn for this plugin |
 
 > [!NOTE]
@@ -241,9 +284,9 @@ To run the unit tests (search, protobuf and the other parts that don't call Sunb
 ## Privacy notice
 No personal data is collected or stored. 
 
-The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. 
+The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, your per-game stats (how often each was played, set and shown, and with which badge), and your plugin settings, all kept locally on your device. 
 
-Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it, and each recent game's Steam poster address is sent to Discord once, so the menu can load a smaller copy. 
+Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; a game's details page also asks Steam, the XBOX Store and `api.steamcmd.net` about that game. None of those requests include anything about you. The links on a details page open in your browser only when you press them. With a console badge, the box art's address is also sent to Discord so your activity can show it, and each recent game's Steam poster address is sent to Discord once, so the menu can load a smaller copy. 
 
 To show a change, the plugin reads which status you picked in your Discord settings and switches it for a moment and back; no other setting is read or changed. It only changes what others see on your profile and never installs, launches or runs the game.
 
