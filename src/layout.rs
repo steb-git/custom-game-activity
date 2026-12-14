@@ -258,14 +258,15 @@ pub fn tile_lines(name: &str) -> (String, String) {
 pub const DETAILS_POSTER_PANE: u32 = 10;
 pub const GLANCE_PANE: u32 = 9;
 pub const DETAILS_INFO_PANE: u32 = LIVE_PANE + STATUS_PANE - DETAILS_POSTER_PANE - GLANCE_PANE - 1;
-pub const STATS_PANE: u32 = 25;
-pub const LINKS_PANE: u32 = LIVE_PANE + STATUS_PANE - STATS_PANE;
+pub const STAT_PANE: u32 = 6;
+pub const STAT_PANES: u32 = 4;
+pub const LINKS_PANE: u32 = LIVE_PANE + STATUS_PANE - STAT_PANE * STAT_PANES - (STAT_PANES - 1);
 pub const SHOTS_PANE: u32 = LIVE_PANE + STATUS_PANE + 1;
 /// The top frame's width in pieces, which those match.
 const FRAME_PIECES: u32 = LIVE_PANE + STATUS_PANE + 3;
 const _: () = assert!(
    DETAILS_POSTER_PANE + DETAILS_INFO_PANE + GLANCE_PANE + 4 == FRAME_PIECES
-      && STATS_PANE + LINKS_PANE + 3 == FRAME_PIECES
+      && STAT_PANE * STAT_PANES + LINKS_PANE + STAT_PANES + 2 == FRAME_PIECES
       && SHOTS_PANE + 2 == FRAME_PIECES
 );
 /// The banner across the top, the menu's width at Steam's library banner's
