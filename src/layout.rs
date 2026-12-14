@@ -352,6 +352,20 @@ pub const DETAILS_ICON: u32 = 128;
 /// How wide the "at a glance" pane's text may run, in pixels.
 pub const GLANCE_TEXT_PX: u32 = GLANCE_PANE * PIECE_PX - PANE_PAD - 8;
 
+/// `label` with non-breaking spaces on both sides, as many as keep its button
+/// at most `width` pixels wide: Sunbird's buttons are only as wide as their
+/// label, so this is how one spans a line.
+pub fn padded_label(label: &str, width: u32) -> String {
+   let mut padded = label.to_owned();
+   loop {
+      let wider = format!("\u{a0}{padded}\u{a0}");
+      if button_px(&wider) > width {
+         return padded;
+      }
+      padded = wider;
+   }
+}
+
 /// About how wide `label` is drawn as a heading (17px against body text's
 /// 13.5px), in pixels.
 #[expect(
@@ -593,6 +607,20 @@ mod tests {
       assert_eq!(logo_size(200, 50), Some((200, 50)));
       assert_eq!(logo_size(0, 10), None);
    }
+   #[test]
+   fn padded_labels_fill_the_line() {
+      let label = padded_label("Back to custom game activity settings", 898);
+      let px = button_px(&label);
+      // Within one pair of spaces of the width, never past it.
+      assert!(px <= 898 && px > 898 - 8, "{px}");
+      assert_eq!(
+         label.trim_matches('\u{a0}'),
+         "Back to custom game activity settings"
+      );
+      // A label already too wide is left as it is.
+      assert_eq!(padded_label("Load", 10), "Load");
+   }
+
    #[test]
    fn button_widths_match_discords() {
       // Measured in Discord: Load 60 (its minimum), Remove 72, "Xbox Store

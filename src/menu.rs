@@ -86,6 +86,7 @@ use crate::{
       heading_px,
       lines_px,
       logo_size,
+      padded_label,
       pill_px,
       result_name,
       result_rows,
@@ -1786,12 +1787,13 @@ fn details_view(
       );
    }
    view.insert(&sources_note(details)?, None);
-   // The whole page's width (the view's column stretches it), at the foot
-   // where a long page ends.
+   // The whole page's width, at the foot where a long page ends: padded out,
+   // as Sunbird's buttons are only as wide as their label (a few pixels short
+   // of the margin, in case the estimate runs low).
    view.insert(
       &details_button(
          DETAILS_BACK,
-         "Back to custom game activity settings",
+         &padded_label("Back to custom game activity settings", BANNER_W - 12),
          ButtonStyle::Primary,
       )?,
       None,
