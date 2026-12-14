@@ -36,6 +36,7 @@ use sunbird::plugin::{
       sleep,
    },
    http::{
+      FetchError,
       Method,
       Request,
       fetch,
@@ -84,6 +85,7 @@ use sunbird::plugin::{
       toast,
    },
 };
+use sunbird_sdk::Slot;
 
 // ---------------------------------------------------------------------------
 // Text shown to the user
@@ -94,14 +96,16 @@ const PAGE_TITLE: &str = "Custom Game Activity";
 const MANUAL_APPLY: &str = "Set your status to Idle once to show it.";
 const BAD_ID: &str = "That doesn't look like a Game ID. It should be 17 to 20 digits.";
 
+/// The manifest's description, as a sentence. The `plugin` macro only takes a
+/// literal, so the two are kept in step by hand.
 const ABOUT_TEXT: &str =
    "Show any game as your Playing status, with game search, console badges and custom titles.";
+const AUTHOR: &str = "the_steb";
 const REPO: &str = "github.com/steb-git/custom-game-activity";
-/// Where the plugin works, one short line each (a long one runs off the page).
-const SUPPORT_LINES: [&str; 2] = [
-   "Works on Windows, macOS & Linux. Not on Android or iOS yet.",
-   "Tested on Sunbird v0.8.2 and Discord v2.0.1000825.",
-];
+/// Where the plugin works, one short line (a long one runs off the page).
+const WORKS_ON: &str = "Works on Windows, macOS & Linux. Not on Android or iOS yet.";
+/// The Discord build the plugin was last tested on.
+const TESTED_DISCORD: &str = "v2.0.1000825";
 
 /// `(value, label)`; the value is what Discord's `platform` field takes.
 const PLATFORMS: [(&str, &str); 10] = [
@@ -117,23 +121,16 @@ const PLATFORMS: [(&str, &str); 10] = [
    ("embedded", "Embedded"),
 ];
 
-/// The platform's name in the badge line, as Discord words it.
+/// The platform's name in the badge line, as Discord words it (the label in
+/// [`PLATFORMS`]), or `None` for no badge.
 fn platform_name(platform: &str) -> Option<&'static str> {
-   Some(match platform {
-      "xbox" => "XBOX",
-      "ps5" => "PS5",
-      "ps4" => "PS4",
-      "meta_quest" => "Meta Quest",
-      "samsung" => "Samsung",
-      "desktop" => "Desktop",
-      "android" => "Android",
-      "ios" => "iOS",
-      "embedded" => "Embedded",
-      _ => return None,
-   })
+   PLATFORMS
+      .iter()
+      .find(|(value, _)| !value.is_empty() && *value == platform)
+      .map(|(_, label)| *label)
 }
 
-/// The platform badge's colour (0xRRGGBB), as in the JS version's banners.
+/// The platform badge's colour (0xRRGGBB), each in its brand's colour.
 fn platform_color(platform: &str) -> u32 {
    match platform {
       "xbox" => 0x10_7C_10,
@@ -144,26 +141,37 @@ fn platform_color(platform: &str) -> u32 {
       "android" => 0x3D_DC_84,
       "ios" => 0xA2_AA_AD,
       "embedded" => 0xEB_45_9E,
-      "" => 0x80_84_8E,
-      _ => 0x58_65_F2,
+      "" => GREY,
+      // Desktop has no brand of its own: Discord's blurple.
+      _ => BLURPLE,
    }
 }
 
+/// "Playing on XBOX", or just "Playing" with no badge, as a profile says it.
+fn playing_line(platform: &str) -> String {
+   platform_name(platform).map_or_else(|| "Playing".to_owned(), |name| format!("Playing on {name}"))
+}
+
+/// The banners' badge line: [`playing_line`], saying so when there's no badge.
 fn badge_line(platform: &str) -> String {
-   platform_name(platform).map_or_else(
-      || "Playing (no console badge)".to_owned(),
-      |name| format!("Playing on {name}"),
-   )
+   if platform_name(platform).is_some() {
+      playing_line(platform)
+   } else {
+      "Playing (no console badge)".to_owned()
+   }
 }
 
 /// Discord's green for the elapsed time.
 const GREEN: u32 = 0x23_A5_5A;
-/// Discord's warning yellow: a change on its way to the profile.
+/// Discord's warning yellow: a change on its way to the profile. Grouped
+/// differently, as clippy reads `0xF0_B2_32` as 0xF0B2 with an `i32` suffix.
 const YELLOW: u32 = 0x00F0_B232;
 /// Discord's danger red: a change that couldn't be shown.
-const RED: u32 = 0x00F2_3F43;
+const RED: u32 = 0xF2_3F_43;
 /// Discord's muted grey: turned off.
 const GREY: u32 = 0x80_84_8E;
+/// Discord's blurple.
+const BLURPLE: u32 = 0x58_65_F2;
 
 /// Sizes, in pixels.
 const CARD_ART: u32 = 72;
@@ -222,7 +230,8 @@ const PICTURE: &str = "M3 4h18a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a
                        1.5 0 0 1 0-3z";
 
 // Platform logos from Simple Icons (CC0, simpleicons.org), drawn with the
-// nonzero fill rule they're made for.
+// nonzero fill rule they're made for. The logos are trademarks of their
+// owners, used only to name the platform.
 const XBOX_LOGO: &str =
    "M4.102 21.033C6.211 22.881 8.977 24 12 24c3.026 0 5.789-1.119 7.902-2.967 \
     1.877-1.912-4.316-8.709-7.902-11.417-3.582 2.708-9.779 9.505-7.898 11.417zm11.16-14.406c2.5 \
@@ -284,15 +293,18 @@ const APPLE_LOGO: &str =
     3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 \
     2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701";
 
+/// The start of every icon's SVG: a 24x24 box.
+const SVG_OPEN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"#;
+
 fn icon(path: &str) -> Icon {
    Icon::Svg(format!(
-      r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" fill-rule="evenodd" d="{path}"/></svg>"##
+      r##"{SVG_OPEN}<path fill="#000" fill-rule="evenodd" d="{path}"/></svg>"##
    ))
 }
 
 fn logo(path: &str) -> Icon {
    Icon::Svg(format!(
-      r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="{path}"/></svg>"##
+      r##"{SVG_OPEN}<path fill="#000" d="{path}"/></svg>"##
    ))
 }
 
@@ -334,6 +346,7 @@ const MANUAL_BUTTON: u32 = 6;
 const TITLE_INPUT: u32 = 7;
 const TITLE_BUTTON: u32 = 8;
 const REAL_GAMES: u32 = 9;
+// 10 is free.
 /// The account bar button that opens the menu.
 const ACCOUNT_BUTTON: u32 = 11;
 /// The recents' Grid / List switch, or its two buttons where Discord has no
@@ -357,8 +370,42 @@ const GRID_COLUMNS: u8 = 5;
 /// Text, icons and rows nothing listens to.
 const STATIC: u32 = 1000;
 
-// Setting keys. `enabled` mirrors the storage key of the same name.
+// The numbered ranges above must not run into each other.
+const _: () = assert!(
+   PLATFORM_BASE as usize + PLATFORMS.len() <= PREDICT_BASE as usize
+      && PREDICT_BASE as usize + PREDICTED <= RECENT_BASE as usize
+      && RECENT_BASE as usize + RECENTS <= PLAYED_BASE as usize
+      && PLAYED_BASE as usize + RECENTS <= (RECENT_BASE + REMOVE_OFFSET) as usize
+      && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= STATIC as usize
+);
+
+// Storage keys. `enabled` is also the settings switch's key.
 const ENABLED_KEY: &str = "enabled";
+/// `{id,name,icon}` JSON, the shape the plugin's 1.x versions saved too, so
+/// a pick made with them carries over.
+const SEARCHED_KEY: &str = "searchedGame";
+const MANUAL_KEY: &str = "manualId";
+const PLATFORM_KEY: &str = "platform";
+const TITLE_KEY: &str = "title";
+const REAL_FIRST_KEY: &str = "realGamesFirst";
+const RECENT_KEY: &str = "recentCustom";
+const PLAYED_KEY: &str = "recentPlayed";
+/// [`VIEW_GRID`] or [`VIEW_LIST`].
+const VIEW_KEY: &str = "recentsView";
+/// [`ART_POSTER`] or [`ART_SQUARE`].
+const ART_KEY: &str = "artStyle";
+/// [`ACTIVITY_BOX_ART`] or [`ACTIVITY_ICON`].
+const ACTIVITY_ART_KEY: &str = "activityArt";
+
+// The two-way options' values, as stored and as their switches send them.
+const VIEW_GRID: &str = "grid";
+const VIEW_LIST: &str = "list";
+const ART_POSTER: &str = "poster";
+const ART_SQUARE: &str = "square";
+const ACTIVITY_BOX_ART: &str = "boxart";
+const ACTIVITY_ICON: &str = "icon";
+
+/// The settings button that opens the menu.
 const OPEN_KEY: &str = "open";
 
 // ---------------------------------------------------------------------------
@@ -407,6 +454,26 @@ impl Game {
          ..Self::default()
       }
    }
+
+   /// Only what's saved ([`Game::to_json`]): the store IDs come from the
+   /// game list again when needed.
+   fn stored(&self) -> Self {
+      Self {
+         id: self.id.clone(),
+         name: self.name.clone(),
+         icon: self.icon.clone(),
+         ..Self::default()
+      }
+   }
+
+   /// The game's name, or "Unknown game" when it has none.
+   fn display_name(&self) -> &str {
+      if self.name.is_empty() {
+         "Unknown game"
+      } else {
+         &self.name
+      }
+   }
 }
 
 /// A game's store box art: its address, and the `mp:` asset key Discord gave
@@ -431,7 +498,8 @@ struct ArtAttempt {
 /// on every key.
 const ART_RETRY_MS: u64 = 60_000;
 
-/// At most this many store IDs are kept per game (Call of Duty lists seven).
+/// At most this many store IDs are kept per game (a big series can list
+/// several, for its editions and bundles).
 const MAX_STORE_IDS: usize = 12;
 
 /// One store listing under a game's store IDs: its title, whether it's the
@@ -457,21 +525,18 @@ struct XboxItem {
 }
 
 /// `text` lowercased to plain words: letters and digits, single spaces, so
-/// "Far Cry® 5" and "Far Cry 5" compare equal.
+/// "Far Cry® 5" and "Far Cry 5" compare equal. Lowercased like the typed
+/// query (all of Unicode, not just ASCII), so "ÉLITE" matches "élite".
 fn simplify(text: &str) -> String {
-   text
-      .chars()
-      .map(|c| {
-         if c.is_alphanumeric() {
-            c.to_ascii_lowercase()
-         } else {
-            ' '
-         }
-      })
-      .collect::<String>()
-      .split_whitespace()
-      .collect::<Vec<_>>()
-      .join(" ")
+   let mut out = String::with_capacity(text.len());
+   for c in text.chars() {
+      if c.is_alphanumeric() {
+         out.extend(c.to_lowercase());
+      } else {
+         out.push(' ');
+      }
+   }
+   out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Words in a listing's title (past the game's name) that mark it as an
@@ -553,8 +618,7 @@ fn safe(text: &str) -> bool {
    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// What the user chose, saved in storage. `searchedGame` keeps the JS
-/// version's key and shape ({id,name,icon}), so an earlier pick carries over.
+/// What the user chose, saved in storage.
 struct Config {
    enabled:    bool,
    searched:   Game,
@@ -570,23 +634,23 @@ impl Config {
    /// From storage. Values that wouldn't make a valid activity (an ID
    /// that isn't one, an unknown platform) are left out.
    fn load() -> Self {
-      let mut searched = read("searchedGame").map_or_default(|v| Game::from_json(&v));
+      let mut searched = read(SEARCHED_KEY).map_or_default(|v| Game::from_json(&v));
       if !valid_id(&searched.id) {
          searched = Game::default();
       }
       Self {
-         enabled: read("enabled").and_then(|v| v.boolean()).unwrap_or(true),
+         enabled: read(ENABLED_KEY).and_then(|v| v.boolean()).unwrap_or(true),
          searched,
-         manual: read("manualId").and_then(|v| v.text()).unwrap_or_default(),
-         platform: read("platform")
+         manual: read(MANUAL_KEY).and_then(|v| v.text()).unwrap_or_default(),
+         platform: read(PLATFORM_KEY)
             .and_then(|v| v.text())
             .filter(|platform| PLATFORMS.iter().any(|(value, _)| value == platform))
             .unwrap_or_default(),
-         title: read("title").and_then(|v| v.text()).unwrap_or_default(),
-         real_first: read("realGamesFirst")
+         title: read(TITLE_KEY).and_then(|v| v.text()).unwrap_or_default(),
+         real_first: read(REAL_FIRST_KEY)
             .and_then(|v| v.boolean())
             .unwrap_or(false),
-         box_art: read("activityArt").and_then(|v| v.text()).as_deref() != Some("icon"),
+         box_art: read_text(ACTIVITY_ART_KEY).as_deref() != Some(ACTIVITY_ICON),
       }
    }
 
@@ -619,7 +683,7 @@ struct Search {
    /// The last download failed (it's tried again on the next search).
    failed:    bool,
    /// When it failed (ms): quiet loads (typing, the menu opening) wait
-   /// [`ART_RETRY_MS`] before downloading the multi-MB list again.
+   /// [`LIST_RETRY_MS`] before downloading the multi-MB list again.
    failed_at: u64,
    query:     String,
    matches:   Vec<usize>,
@@ -664,6 +728,14 @@ struct Page {
    shown:          Vec<Game>,
 }
 
+/// When the shown game started (`at`, ms), so the elapsed timer keeps counting
+/// for as long as game `id` stays shown.
+#[derive(Default)]
+struct Started {
+   id: String,
+   at: u64,
+}
+
 #[expect(
    clippy::struct_excessive_bools,
    reason = "independent view and session flags, not a state machine"
@@ -673,8 +745,7 @@ struct State {
    search:            Search,
    /// The name and icon found for a manual ID.
    looked_up:         Game,
-   /// When the shown game started, so the elapsed timer keeps counting.
-   started:           (String, u64),
+   started:           Started,
    /// Games picked here, and games Discord detected being played, newest first.
    recent:            Vec<Game>,
    played:            Vec<Game>,
@@ -690,9 +761,6 @@ struct State {
    grid:              bool,
    /// Steam's portrait posters (`true`) or Discord's square icons.
    posters:           bool,
-   /// Whether the accent outline's SVGs are filed with Sunbird, so they can
-   /// be drawn in colour (see [`Paint::Accent`]).
-   filed:             bool,
    page:              Option<Page>,
    pages:             u64,
    _send_hook:        Option<SendHook>,
@@ -781,6 +849,16 @@ impl State {
             id: id.to_owned(),
             ..Game::default()
          })
+      }
+   }
+
+   /// How the shown `game` was picked, as Status Details and the account
+   /// bar's tooltip word it.
+   fn source_label(&self, game: &Game) -> &'static str {
+      if game.id == self.config.searched.id {
+         "Game search"
+      } else {
+         "Application ID"
       }
    }
 
@@ -879,13 +957,23 @@ fn read(key: &str) -> Option<Value> {
    storage::get(key).and_then(|text| Value::parse(&text))
 }
 
+/// A saved string.
+fn read_text(key: &str) -> Option<String> {
+   read(key).and_then(|value| value.text())
+}
+
 fn save(key: &str, json: &str) {
    if storage::set(key, json).is_err() {
-      write(
-         Level::Warn,
-         &format!("custom-game-activity: could not save {key}"),
-      );
+      write(Level::Warn, &format!("could not save {key}"));
    }
+}
+
+fn save_bool(key: &str, on: bool) {
+   save(key, if on { "true" } else { "false" });
+}
+
+fn save_text(key: &str, text: &str) {
+   save(key, &quote(text));
 }
 
 fn field(value: &Value, key: &str) -> String {
@@ -950,7 +1038,7 @@ fn load_games(key: &str) -> Vec<Game> {
          .iter()
          .map(Game::from_json)
          .filter(|game| valid_id(&game.id))
-         // Older builds kept more; one row's worth fits the menu.
+         // One row's worth, which fits the menu (a saved list may hold more).
          .take(RECENTS)
          .collect()
    })
@@ -965,11 +1053,7 @@ fn remember(list: &mut Vec<Game>, game: &Game) -> bool {
       return false;
    }
    list.retain(|known| known.id != game.id);
-   list.insert(0, Game {
-      steam: Vec::new(),
-      xbox: Vec::new(),
-      ..game.clone()
-   });
+   list.insert(0, game.stored());
    list.truncate(RECENTS);
    true
 }
@@ -986,10 +1070,11 @@ fn elapsed(ms: u64) -> String {
 }
 
 /// A notification banner naming the plugin, with `picture` on its left when
-/// given. WASM banners have no accent colour, duration or close handle, so
-/// unlike the JS version they all look alike and close on their own.
+/// given. Plugin banners have no accent colour, duration or close handle, so
+/// they all look alike and close on their own. Logged at Debug only, as they
+/// can hold what the user typed.
 fn banner(title: &str, body: &str, picture: Option<&str>) {
-   write(Level::Info, &format!("[CustomRPC] {title}: {body}"));
+   write(Level::Debug, &format!("banner: {title}: {body}"));
    let body = (!body.is_empty()).then(|| body.to_owned());
    match picture {
       Some(url) => notify_picture(title, body.as_deref(), false, url, PictureShape::Square),
@@ -1038,22 +1123,32 @@ fn show_preview(game: &Game, detail: &str, platform: &str, title: &str) {
 /// title, the activity's picture and which game wins, as Status Details
 /// words them.
 fn status_summary(state: &State) -> String {
+   let custom = !state.config.title.trim().is_empty();
    status_lines(state)
       .into_iter()
-      .filter(|(_, label, ..)| matches!(*label, "Title" | "Activity Art" | "Status Priority"))
-      .map(|(_, label, value, _)| {
-         if label == "Title" && value != "Official name" {
-            format!("Custom title {value}")
+      .filter(|line| matches!(line.detail, Detail::Title | Detail::Art | Detail::Priority))
+      .map(|line| {
+         if line.detail == Detail::Title && custom {
+            format!("Custom title {}", line.value)
          } else {
-            value
+            line.value
          }
       })
       .collect::<Vec<_>>()
       .join("  •  ")
 }
 
+/// What the "Game status set" banner tells.
+struct Applied {
+   game:     Game,
+   platform: String,
+   title:    String,
+   summary:  String,
+}
+
 /// The second banner, once a change shows (or a turned-off game is gone).
 fn announce_applied() {
+   // `None`: nothing to tell; `Some(None)`: the custom game was turned off.
    let Some(shown) = with(|state| {
       // Turned on with no game picked: nothing to tell.
       if !std::mem::take(&mut state.announce)
@@ -1068,12 +1163,12 @@ fn announce_applied() {
             .then(|| state.active_game().map(|game| state.known(&game)))
             .flatten()
             .map(|game| {
-               (
+               Applied {
                   game,
-                  state.config.platform.clone(),
-                  state.config.title.clone(),
-                  status_summary(state),
-               )
+                  platform: state.config.platform.clone(),
+                  title: state.config.title.clone(),
+                  summary: status_summary(state),
+               }
             }),
       )
    })
@@ -1081,7 +1176,12 @@ fn announce_applied() {
       return;
    };
    match shown {
-      Some((game, platform, title, summary)) => {
+      Some(Applied {
+         game,
+         platform,
+         title,
+         summary,
+      }) => {
          banner(
             &format!("Game status set · {}", shown_name(&game, &title)),
             &format!("{}\n{summary}", badge_line(&platform)),
@@ -1120,6 +1220,8 @@ fn preview_active(detail: &str) -> bool {
    }
 }
 
+/// A GET for JSON from a public address. Errors are a few words a banner can
+/// show; the details go to the log.
 async fn get_json(url: String) -> Result<Value, String> {
    let response = fetch(Request {
       method: Method::Get,
@@ -1128,7 +1230,16 @@ async fn get_json(url: String) -> Result<Value, String> {
       body: None,
    })
    .await
-   .map_err(|err| format!("{err:?}"))?;
+   .map_err(|err| {
+      write(Level::Debug, &format!("fetch: {err:?}"));
+      match err {
+         FetchError::BadUrl => "bad address",
+         FetchError::Timeout => "the request timed out",
+         FetchError::TooLarge => "the reply was too large",
+         FetchError::Network(_) => "couldn't connect",
+      }
+      .to_owned()
+   })?;
    if response.status >= 400 {
       return Err(format!("HTTP {}", response.status));
    }
@@ -1136,40 +1247,55 @@ async fn get_json(url: String) -> Result<Value, String> {
       .ok_or_else(|| "Unexpected response".to_owned())
 }
 
+/// Discord's public API, for the endpoints that need no account: they go
+/// through plain `http`, not the user's session.
+const PUBLIC_API: &str = "https://discord.com/api/v10";
+
+/// How long quiet loads wait after the game list failed to download.
+const LIST_RETRY_MS: u64 = 60_000;
+/// How often a load looks whether the download already under way has ended.
+const DOWNLOAD_POLL_MS: u32 = 200;
+
+/// What `detectable_games` does after looking at the state.
+enum Load {
+   /// Nothing to download: the list is there, or it failed a moment ago.
+   Done(Result<(), String>),
+   Download,
+}
+
 /// Discord's list of detectable games, downloaded once. `quiet` skips the
 /// "Searching…" banner, for the download the menu starts on its own.
 async fn detectable_games(quiet: bool) -> Result<(), String> {
    // Already on its way: wait for that download instead of starting another.
    while with(|state| state.search.loading).unwrap_or(false) {
-      sleep(200).await;
+      sleep(DOWNLOAD_POLL_MS).await;
    }
-   let skip = with(|state| {
+   let load = with(|state| {
       let search = &mut state.search;
       if search.games.is_some() {
-         return Some(Ok(()));
+         return Load::Done(Ok(()));
       }
       // Typing retries on every pause: after a failure, only the Search
       // button (not quiet) tries again straight away.
-      if quiet && search.failed && now().saturating_sub(search.failed_at) < ART_RETRY_MS {
-         return Some(Err("Discord's game list failed to load".to_owned()));
+      if quiet && search.failed && now().saturating_sub(search.failed_at) < LIST_RETRY_MS {
+         return Load::Done(Err("Discord's game list failed to load".to_owned()));
       }
       search.loading = true;
       search.failed = false;
-      None
-   });
-   match skip {
-      None => return Ok(()),
-      Some(Some(result)) => return result,
-      Some(None) => {},
+      Load::Download
+   })
+   .unwrap_or(Load::Done(Ok(())));
+   if let Load::Done(result) = load {
+      return result;
    }
    if !quiet {
       banner(
          "Searching…",
-         "Downloading Discord's game database (first search only)...",
+         "Downloading Discord's game database (first search only)…",
          None,
       );
    }
-   let games = get_json("https://discord.com/api/v10/applications/detectable".to_owned())
+   let games = get_json(format!("{PUBLIC_API}/applications/detectable"))
       .await
       .and_then(|list| detectable_list(&list));
    // Every failure (no answer, or one with no games) holds off quiet retries.
@@ -1217,8 +1343,13 @@ fn detectable_list(list: &Value) -> Result<Vec<Game>, String> {
                .take(MAX_STORE_IDS)
                .collect::<Vec<_>>()
          };
-         let mut steam = ids("steam");
-         steam.retain(|id| id.bytes().all(|b| b.is_ascii_digit()));
+         // Steam app IDs go into a JSON request as numbers, so only real
+         // ones are kept, written plainly ("0123" isn't a JSON number).
+         let steam = ids("steam")
+            .iter()
+            .filter_map(|id| id.parse::<u32>().ok().filter(|&n| n > 0))
+            .map(|n| n.to_string())
+            .collect();
          let game = Game {
             id: field(item, "id"),
             name: field(item, "name"),
@@ -1230,7 +1361,7 @@ fn detectable_list(list: &Value) -> Result<Vec<Game>, String> {
                .map(|id| id.to_ascii_uppercase())
                .collect(),
          };
-         (!game.id.is_empty() && !game.name.is_empty()).then_some(game)
+         (valid_id(&game.id) && !game.name.is_empty()).then_some(game)
       })
       .collect::<Vec<_>>();
    if games.is_empty() {
@@ -1241,13 +1372,10 @@ fn detectable_list(list: &Value) -> Result<Vec<Game>, String> {
 
 /// The game's name and icon from Discord's /rpc endpoint, if it answers.
 async fn rpc_game(id: &str) -> Option<Game> {
-   let data = match get_json(format!("https://discord.com/api/v10/applications/{id}/rpc")).await {
+   let data = match get_json(format!("{PUBLIC_API}/applications/{id}/rpc")).await {
       Ok(data) => data,
       Err(err) => {
-         write(
-            Level::Warn,
-            &format!("custom-game-activity: game {id}: {err}"),
-         );
+         write(Level::Warn, &format!("game {id}: {err}"));
          return None;
       },
    };
@@ -1288,8 +1416,8 @@ async fn look_up(id: String) {
    with(|state| state.looked_up = game);
 }
 
-/// Picks saved by older versions (JS 1.13.0–1.13.2, Rust before this one)
-/// have no icon: fetch it once and save it.
+/// Picks saved by the plugin's 1.13.0 to 1.13.2 have no icon: fetch it once
+/// and save it.
 async fn backfill_icon(id: String) {
    let Some(found) = rpc_game(&id).await else {
       return;
@@ -1305,7 +1433,7 @@ async fn backfill_icon(id: String) {
    })
    .flatten();
    if let Some(game) = updated {
-      save("searchedGame", &game.to_json());
+      save(SEARCHED_KEY, &game.to_json());
       refresh_page();
    }
 }
@@ -1340,10 +1468,7 @@ async fn fetch_portraits_for(games: &[Game]) {
       .flat_map(|game| game.xbox.iter().cloned())
       .collect::<Vec<_>>();
    if let Err(err) = fetch_xbox(&xbox).await {
-      write(
-         Level::Warn,
-         &format!("custom-game-activity: Xbox posters: {err}"),
-      );
+      write(Level::Warn, &format!("Xbox posters: {err}"));
       // Steam may still have posters for these games.
       failed();
    }
@@ -1369,22 +1494,14 @@ async fn fetch_portraits_for(games: &[Game]) {
       .map(|id| format!(r#"{{"appid":{id}}}"#))
       .collect::<Vec<_>>()
       .join(",");
-   let input = format!(
-      r#"{{"ids":[{ids}],"context":{{"language":"english","country_code":"US"}},"data_request":{{"include_assets":true}}}}"#
-   );
-   let url = format!(
-      "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}",
-      url_encode(&input)
-   );
+   let input = format!(r#"{{"ids":[{ids}],{STEAM_REQUEST}}}"#);
+   let url = format!("{STEAM_ITEMS}?input_json={}", url_encode(&input));
    // On a failed request nothing is recorded, so it's asked again later
    // instead of being taken as "Steam has no art".
    let data = match get_json(url).await {
       Ok(data) => data,
       Err(err) => {
-         write(
-            Level::Warn,
-            &format!("custom-game-activity: Steam posters: {err}"),
-         );
+         write(Level::Warn, &format!("Steam posters: {err}"));
          failed();
          return;
       },
@@ -1400,15 +1517,19 @@ async fn fetch_portraits_for(games: &[Game]) {
       };
       let format = field(&assets, "asset_url_format");
       let capsule = field(&assets, "library_capsule");
-      if !format.is_empty() && !capsule.is_empty() {
+      // A path under Steam's asset host, like "steam/apps/730/${FILENAME}?t=…"
+      // (the query is Steam's own cache key).
+      let usable = format.contains("${FILENAME}")
+         && !capsule.is_empty()
+         && ![&format, &capsule]
+            .iter()
+            .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'));
+      if usable {
          found.insert(field(&item, "appid"), Listing {
             title: field(&item, "name"),
             // Steam's item type: 0 is a game; 4 is DLC.
             game:  item.get("type").and_then(|t| t.integer()).unwrap_or(0) == 0,
-            art:   format!(
-               "https://shared.akamai.steamstatic.com/store_item_assets/{}",
-               format.replace("${FILENAME}", &capsule)
-            ),
+            art:   format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &capsule)),
          });
       }
    }
@@ -1420,8 +1541,19 @@ async fn fetch_portraits_for(games: &[Game]) {
    });
 }
 
-/// Product IDs per catalog request (it took 120 in testing; this keeps the
-/// address short).
+/// Steam's store API, and what's asked of it besides the app IDs.
+const STEAM_ITEMS: &str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/";
+const STEAM_REQUEST: &str = concat!(
+   r#""context":{"language":"english","country_code":"US"},"#,
+   r#""data_request":{"include_assets":true}"#
+);
+/// Where Steam's store art is served from.
+const STEAM_ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_assets";
+/// The Xbox Store's product catalog.
+const XBOX_CATALOG: &str = "https://displaycatalog.mp.microsoft.com/v7.0/products";
+
+/// Product IDs per catalog request. The catalog takes more, but this keeps
+/// the address short.
 const XBOX_BATCH: usize = 50;
 
 /// Looks up the Xbox Store products `skus` not looked up yet, in batches,
@@ -1442,7 +1574,7 @@ async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
    wanted.dedup();
    for batch in wanted.chunks(XBOX_BATCH) {
       let data = get_json(format!(
-         "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market=US&languages=en-us",
+         "{XBOX_CATALOG}?bigIds={}&market=US&languages=en-us",
          batch.join(",")
       ))
       .await?;
@@ -1502,18 +1634,12 @@ async fn external_asset(app: &str, url: &str) -> Option<String> {
       Ok(response) => {
          write(
             Level::Warn,
-            &format!(
-               "custom-game-activity: external-assets: HTTP {}",
-               response.status
-            ),
+            &format!("external-assets: HTTP {}", response.status),
          );
          return None;
       },
       Err(err) => {
-         write(
-            Level::Warn,
-            &format!("custom-game-activity: external-assets: {err:?}"),
-         );
+         write(Level::Warn, &format!("external-assets: {err:?}"));
          return None;
       },
    };
@@ -1526,10 +1652,7 @@ async fn external_asset(app: &str, url: &str) -> Option<String> {
       })
       .unwrap_or_default();
    if path.is_empty() {
-      write(
-         Level::Warn,
-         "custom-game-activity: external-assets: unexpected reply",
-      );
+      write(Level::Warn, "external-assets: unexpected reply");
       return None;
    }
    Some(format!("mp:{path}"))
@@ -1551,7 +1674,7 @@ async fn fetch_box_art() -> bool {
       if matches!(
          state.box_art.get(&game.id),
          Some(None | Some(BoxArt { asset: Some(_), .. }))
-      ) || !safe(&game.id)
+      ) || !valid_id(&game.id)
       {
          return None;
       }
@@ -1587,12 +1710,7 @@ async fn fetch_box_art() -> bool {
                return;
             }
          },
-         Err(err) => {
-            write(
-               Level::Warn,
-               &format!("custom-game-activity: box art: {err}"),
-            );
-         },
+         Err(err) => write(Level::Warn, &format!("box art: {err}")),
       }
       if let Some(tried) = state.art_tries.get_mut(&game.id) {
          tried.failed = true;
@@ -1634,15 +1752,30 @@ async fn box_art_for(mut game: Game) -> Result<Option<BoxArt>, String> {
 // Presence rewrite
 // ---------------------------------------------------------------------------
 
-/// The presence update `d` with the chosen game in it, or `None` to keep it.
-/// Real games Discord detected are noted for the menu's recents on the way.
-fn rewrite(d: &str) -> Option<String> {
-   with(|state| {
-      let payload = Value::parse(d)?;
-      let current = payload.get("activities").map_or_default(|a| a.items());
-      let is_game = |item: &Value| item.get("type").and_then(|t| t.integer()) == Some(0);
-      let active = state.config.active_id().map(str::to_owned);
+/// Discord refuses an activity name over this many characters.
+const MAX_ACTIVITY_NAME: usize = 128;
+/// The fewest characters Discord takes for a picture's hover text.
+const MIN_LARGE_TEXT: usize = 2;
 
+/// `text` trimmed and cut to what Discord takes as an activity name.
+fn clip_name(text: &str) -> String {
+   text.trim().chars().take(MAX_ACTIVITY_NAME).collect()
+}
+
+/// Whether an activity is a game ("Playing", type 0).
+fn is_game(item: &Value) -> bool {
+   item.get("type").and_then(|t| t.integer()) == Some(0)
+}
+
+/// Notes the real games Discord detected in the presence update `d`, for the
+/// menu's "Games you played".
+fn note_played(d: &str) {
+   let Some(payload) = Value::parse(d) else {
+      return;
+   };
+   let current = payload.get("activities").map_or_default(|a| a.items());
+   with(|state| {
+      let active = state.config.active_id().map(str::to_owned);
       for item in current.iter().filter(|item| is_game(item)) {
          let played = Game {
             id: field(item, "application_id"),
@@ -1653,15 +1786,23 @@ fn rewrite(d: &str) -> Option<String> {
             && Some(&played.id) != active.as_ref()
             && remember(&mut state.played, &played)
          {
-            save_games("recentPlayed", &state.played);
+            save_games(PLAYED_KEY, &state.played);
          }
       }
+   });
+}
 
+/// The presence update `d` with the chosen game in it, or `None` to keep it.
+/// Starts the elapsed timer of a newly shown game on the way.
+fn rewrite(d: &str) -> Option<String> {
+   with(|state| {
+      let payload = Value::parse(d)?;
+      let current = payload.get("activities").map_or_default(|a| a.items());
       let config = &state.config;
       if !config.enabled {
          return None;
       }
-      let active = active?;
+      let active = config.active_id()?.to_owned();
       if config.real_first
          && current
             .iter()
@@ -1671,8 +1812,7 @@ fn rewrite(d: &str) -> Option<String> {
       }
 
       let name = [
-         // Discord refuses an activity name over 128 characters.
-         config.title.trim().chars().take(128).collect(),
+         clip_name(&config.title),
          if config.searched.id == active {
             config.searched.name.clone()
          } else {
@@ -1693,15 +1833,18 @@ fn rewrite(d: &str) -> Option<String> {
       .unwrap_or_else(|| "Game".to_owned());
 
       // Keep the elapsed timer from resetting on every presence update.
-      if state.started.0 != active {
-         state.started = (active.clone(), now());
+      if state.started.id != active {
+         state.started = Started {
+            id: active.clone(),
+            at: now(),
+         };
       }
 
       let mut activity = format!(
          r#"{{"application_id":{},"name":{},"type":0,"timestamps":{{"start":{}}}"#,
          quote(&active),
          quote(&name),
-         state.started.1,
+         state.started.at,
       );
       if !config.platform.is_empty() {
          let _ = write!(activity, r#","platform":{}"#, quote(&config.platform));
@@ -1709,8 +1852,9 @@ fn rewrite(d: &str) -> Option<String> {
       // Console and device activities show the game's box art, not its icon.
       if let Some(asset) = state.box_art().and_then(|art| art.asset.as_ref()) {
          let _ = write!(activity, r#","assets":{{"large_image":{}"#, quote(asset));
-         // The picture's hover text; Discord takes 2 to 128 characters.
-         if name.chars().count() >= 2 {
+         // The picture's hover text; Discord takes [`MIN_LARGE_TEXT`] to
+         // [`MAX_ACTIVITY_NAME`] characters.
+         if name.chars().count() >= MIN_LARGE_TEXT {
             let _ = write!(activity, r#","large_text":{}"#, quote(&name));
          }
          activity.push('}');
@@ -1740,9 +1884,10 @@ fn rewrite(d: &str) -> Option<String> {
 // Discord sends a presence update (which `rewrite` changes) only when
 // something in it changes, like the status. So to show a change right away,
 // the status is switched in the account's settings for a moment and back:
-// Discord answers each switch with an update. While that runs, the updates
-// keep the status friends saw before (`keep_status`), so all they see change
-// is the game.
+// Discord answers each switch with an update. While that runs, this client's
+// updates keep the status friends saw before (`keep_status`), so here only
+// the game changes. The setting is the account's, though: its other signed-in
+// devices may show the temporary status for that moment.
 //
 // Thanks to @viniwalkersp (on Discord) for the idea of switching the status
 // for the user instead of asking them to set Idle.
@@ -1833,8 +1978,8 @@ fn out_of_date() -> bool {
       return with(|state| state.config.enabled && state.config.active_id().is_some())
          .unwrap_or(false);
    }
-   // ewrite notes played games and starts the timer of a newly picked
-   // one, as the next real update will; both are idempotent.
+   // `rewrite` starts the timer of a newly picked game, as the next real
+   // update will; doing it twice changes nothing.
    let next = rewrite(&client_d).unwrap_or(client_d);
    with(|state| activities(&next) != activities(&state.sent)).unwrap_or(false)
 }
@@ -1886,7 +2031,7 @@ async fn apply_now() {
             ended = true;
             break;
          },
-         Switch::Stuck(status, failure) => {
+         Switch::Stuck { status, failure } => {
             ended = true;
             with(|state| {
                state.announce = false;
@@ -1902,18 +2047,17 @@ async fn apply_now() {
             );
             break;
          },
-         Switch::Failed(failure, asked) => {
+         Switch::Failed {
+            failure,
+            retry_after,
+         } => {
             write(
                Level::Warn,
-               &format!(
-                  "custom-game-activity: apply try {} failed: {}",
-                  failures + 1,
-                  failure.reason
-               ),
+               &format!("apply try {} failed: {}", failures + 1, failure.reason),
             );
             let wait = RETRY_MS
                .get(failures)
-               .map(|&wait| asked.map_or(wait, |asked| wait.max(asked + RATE_MARGIN_MS)))
+               .map(|&wait| retry_after.map_or(wait, |asked| wait.max(asked + RATE_MARGIN_MS)))
                .filter(|&wait| wait <= MAX_WAIT_MS);
             let Some(wait) = wait else {
                not_shown(failure);
@@ -2045,11 +2189,30 @@ enum Switch {
    /// Nothing to do: the user is invisible (nobody sees their activities,
    /// and going visible sends an update anyway).
    Skipped,
-   /// Worth trying again, after how long Discord asked, if it did.
-   Failed(Failure, Option<u32>),
-   /// The status couldn't be switched back to this one.
-   Stuck(String, Failure),
+   /// Worth trying again, after `retry_after` ms if Discord asked for a wait.
+   Failed {
+      failure:     Failure,
+      retry_after: Option<u32>,
+   },
+   /// The status couldn't be switched back to `status`.
+   Stuck {
+      status:  String,
+      failure: Failure,
+   },
 }
+
+impl Switch {
+   /// A try that failed while doing `what`, like "switching status".
+   fn failed(err: &ApiError, what: &str) -> Self {
+      Self::Failed {
+         failure:     err.failure(what),
+         retry_after: err.wait,
+      }
+   }
+}
+
+/// How often a switch looks whether Discord has sent its update.
+const FRAME_POLL_MS: u32 = 100;
 
 /// Waits until the client has sent more than `seen` presence updates.
 async fn update_after(seen: u64) -> bool {
@@ -2058,7 +2221,7 @@ async fn update_after(seen: u64) -> bool {
       if with(|state| state.frames > seen).unwrap_or(true) {
          return true;
       }
-      sleep(100).await;
+      sleep(FRAME_POLL_MS).await;
    }
    false
 }
@@ -2077,7 +2240,7 @@ async fn switch_status() -> Switch {
    }
    let seen = with(|state| state.frames).unwrap_or(0);
    match settle_pending().await {
-      Err(err) => return Switch::Failed(err.failure("switching back"), err.wait),
+      Err(err) => return Switch::failed(&err, "switching back"),
       // Putting the status back made Discord send a fresh update with the
       // game: that's this round's switch.
       Ok(true) => {
@@ -2089,7 +2252,7 @@ async fn switch_status() -> Switch {
    }
    let chosen = match chosen_status().await {
       Ok(status) => status,
-      Err(err) => return Switch::Failed(err.failure("reading your status"), err.wait),
+      Err(err) => return Switch::failed(&err, "reading your status"),
    };
    if chosen == "invisible" {
       return Switch::Skipped;
@@ -2135,7 +2298,7 @@ async fn switch_status() -> Switch {
       },
       Err(err) => {
          end_switch(true);
-         return Switch::Failed(err.failure("switching status"), err.wait);
+         return Switch::failed(&err, "switching status");
       },
    };
    let restored = put_back(&chosen, temp, unsure).await;
@@ -2143,36 +2306,33 @@ async fn switch_status() -> Switch {
    end_switch(restored.is_ok());
 
    match restored {
-      Err((target, err)) => {
+      Err((status, err)) => {
          let failure = err.failure("switching back");
-         write(
-            Level::Warn,
-            &format!("custom-game-activity: {}", failure.reason),
-         );
-         return Switch::Stuck(target, failure);
+         write(Level::Warn, &failure.reason);
+         return Switch::Stuck { status, failure };
       },
       Ok(None) => {
          // The user's own status change sent an update with the game too.
          write(
             Level::Info,
-            "custom-game-activity: status changed during the switch; left as it is",
+            "status changed during the switch; left as it is",
          );
          return Switch::Done;
       },
       Ok(Some(_)) => {},
    }
    if !answered {
-      return Switch::Failed(
-         Failure {
+      return Switch::Failed {
+         failure:     Failure {
             code:   "No reply".to_owned(),
             reason: "switching status: Discord sent no update (No reply)".to_owned(),
          },
-         None,
-      );
+         retry_after: None,
+      };
    }
    write(
       Level::Info,
-      &format!("custom-game-activity: applied ({chosen} → {temp} → {chosen})"),
+      &format!("applied ({chosen} → {temp} → {chosen})"),
    );
    Switch::Done
 }
@@ -2228,9 +2388,7 @@ async fn settle_pending() -> Result<bool, ApiError> {
       set_status(&chosen).await?;
       write(
          Level::Info,
-         &format!(
-            "custom-game-activity: put the status back to {chosen} after an unfinished switch"
-         ),
+         &format!("put the status back to {chosen} after an unfinished switch"),
       );
    }
    storage::delete(&key);
@@ -2356,10 +2514,7 @@ async fn recover_switch() {
          Err(err) => {
             write(
                Level::Warn,
-               &format!(
-                  "custom-game-activity: {}",
-                  err.failure("finishing an unfinished switch").reason
-               ),
+               &err.failure("finishing an unfinished switch").reason,
             );
             err.wait
                .map_or(NOT_READY_RETRY_MS, |asked| asked + RATE_MARGIN_MS)
@@ -2537,24 +2692,37 @@ fn node(tag: u32, component: &Component) -> Result<Node, String> {
    Node::create(tag, component).map_err(|err| err.name().to_owned())
 }
 
-fn stack(gap: Space, align: Align, horizontal: bool, wrap: bool) -> Result<Node, String> {
-   let stack = Stack { gap, align, wrap };
+/// A column whose items are lined up by `align` across it.
+fn aligned_column(gap: Space, align: Align) -> Result<Node, String> {
    node(
       STATIC,
-      &if horizontal {
-         Component::Row(stack)
-      } else {
-         Component::Column(stack)
-      },
+      &Component::Column(Stack {
+         gap,
+         align,
+         wrap: false,
+      }),
    )
 }
 
 fn column(gap: Space) -> Result<Node, String> {
-   stack(gap, Align::Stretch, false, false)
+   aligned_column(gap, Align::Stretch)
 }
 
+/// A row, its items centred on its middle line.
 fn row(gap: Space) -> Result<Node, String> {
-   stack(gap, Align::Center, true, false)
+   node(
+      STATIC,
+      &Component::Row(Stack {
+         gap,
+         align: Align::Center,
+         wrap: false,
+      }),
+   )
+}
+
+/// An invisible box that holds a width or height open.
+fn spacer(width: u32, height: u32) -> Result<Node, String> {
+   picture(String::new(), width, height)
 }
 
 fn colored(value: &str, style: TextStyle, color: Option<u32>) -> Result<Node, String> {
@@ -2572,30 +2740,22 @@ fn text(value: &str, style: TextStyle) -> Result<Node, String> {
    colored(value, style, None)
 }
 
-/// How a frame's line is drawn.
+/// How a frame's line is drawn. Sunbird draws every icon in its muted grey,
+/// so a line can only be fainter or stronger, not another colour.
 #[derive(Clone, Copy)]
 enum Paint {
    /// The recents divider's faint grey.
    Faint,
-   /// `color`, bolder. Sunbird only draws icons in its grey, but it files
-   /// each icon's SVG under a path named for the SVG's hash, and a picture
-   /// loaded from that path keeps the SVG's own colours. So the pieces are
-   /// drawn once as icons (`filed: false`, briefly grey) to file them, then
-   /// as pictures (`filed: true`).
-   Accent { color: u32, filed: bool },
+   /// The grey at full strength, bolder: the selected platform's square.
+   Strong,
 }
 
-/// Where Sunbird files an icon's SVG (runtime-desktop icons.rs `register`):
-/// its FNV-1a hash.
-fn filed_path(svg: &str) -> String {
-   let hash = svg.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
-      (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
-   });
-   format!("sunbird/icons/{hash:016x}.svg")
-}
+/// How big a frame piece is drawn, in pixels: the size Sunbird gives icons.
+const PIECE_PX: u32 = 20;
 
-/// A frame piece: 24x24, its line through the middle of the box, so pieces
-/// meet seamlessly side by side (icons and pictures stack without gaps).
+/// A frame piece: an SVG in a 24-unit box (drawn [`PIECE_PX`] wide), its line
+/// through the middle of the box, so pieces meet seamlessly side by side
+/// (icons stack without gaps).
 #[derive(Clone, Copy)]
 enum Piece {
    Across,
@@ -2611,57 +2771,42 @@ enum Piece {
 }
 
 fn piece_svg(piece: Piece, paint: Paint) -> String {
-   let (color, opacity, width) = match paint {
-      Paint::Faint => ("currentColor".to_owned(), "0.28", 1.2_f32),
-      Paint::Accent { color, .. } => (format!("#{color:06X}"), "1", 2.0),
+   let (opacity, width) = match paint {
+      Paint::Faint => ("0.28", 1.2_f32),
+      Paint::Strong => ("1", 2.0),
    };
+   let fill = format!(r#"fill="currentColor" fill-opacity="{opacity}""#);
    let from = 12.0 - width / 2.0;
    let shape = match piece {
-      Piece::Across => {
-         format!(
-            r#"<rect x="0" y="{from}" width="24" height="{width}" fill="{color}" fill-opacity="{opacity}"/>"#
-         )
-      },
-      Piece::Down => {
-         format!(
-            r#"<rect x="{from}" y="0" width="{width}" height="24" fill="{color}" fill-opacity="{opacity}"/>"#
-         )
-      },
-      Piece::DownFlush => {
-         format!(
-            r#"<rect x="0" y="0" width="{width}" height="24" fill="{color}" fill-opacity="{opacity}"/>"#
-         )
-      },
+      Piece::Across => format!(r#"<rect x="0" y="{from}" width="24" height="{width}" {fill}/>"#),
+      Piece::Down => format!(r#"<rect x="{from}" y="0" width="{width}" height="24" {fill}/>"#),
+      Piece::DownFlush => format!(r#"<rect x="0" y="0" width="{width}" height="24" {fill}/>"#),
       // One path each, so the crossing isn't painted twice (darker).
       Piece::TeeDown => {
          let to = from + width;
-         format!(
-            r#"<path d="M0 {from}H24V{to}H{to}V24H{from}V{to}H0z" fill="{color}" fill-opacity="{opacity}"/>"#
-         )
+         format!(r#"<path d="M0 {from}H24V{to}H{to}V24H{from}V{to}H0z" {fill}/>"#)
       },
       Piece::TeeUp => {
          let to = from + width;
-         format!(
-            r#"<path d="M0 {from}H{from}V0H{to}V{from}H24V{to}H0z" fill="{color}" fill-opacity="{opacity}"/>"#
-         )
+         format!(r#"<path d="M0 {from}H{from}V0H{to}V{from}H24V{to}H0z" {fill}/>"#)
       },
       Piece::Corner(arc) => {
-         format!(
-            r#"<path d="{arc}" fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="{opacity}"/>"#
-         )
+         let stroke =
+            format!(r#"stroke="currentColor" stroke-width="{width}" stroke-opacity="{opacity}""#);
+         format!(r#"<path d="{arc}" fill="none" {stroke}/>"#)
       },
    };
-   format!(
-      r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">{shape}</svg>"#
-   )
+   format!("{PIECE_OPEN}{shape}</svg>")
 }
 
+/// The start of a frame piece's SVG.
+const PIECE_OPEN: &str = concat!(
+   r#"<svg xmlns="http://www.w3.org/2000/svg" "#,
+   r#"width="24" height="24" viewBox="0 0 24 24">"#
+);
+
 fn frame_piece(piece: Piece, paint: Paint) -> Result<Node, String> {
-   let svg = piece_svg(piece, paint);
-   match paint {
-      Paint::Accent { filed: true, .. } => picture(filed_path(&svg), 20, 20),
-      _ => node(STATIC, &Component::Icon(Icon::Svg(svg))),
-   }
+   node(STATIC, &Component::Icon(Icon::Svg(piece_svg(piece, paint))))
 }
 
 const TOP_LEFT: Piece = Piece::Corner("M12 24A12 12 0 0 1 24 12");
@@ -2691,19 +2836,15 @@ fn rule(height: u32, paint: Paint) -> Result<Node, String> {
 
 fn rule_of(piece: Piece, height: u32, paint: Paint) -> Result<Node, String> {
    let rule = column(Space::None)?;
-   for _ in 0..(height / 20).max(2) {
+   for _ in 0..(height / PIECE_PX).max(2) {
       rule.insert(&frame_piece(piece, paint)?, None);
    }
    Ok(rule)
 }
 
-/// A faint vertical rule about `height` pixels tall, as between recents.
-fn vertical_rule(height: u32) -> Result<Node, String> {
-   rule(height, Paint::Faint)
-}
-
-/// `content` inside a rounded box `wide` x `tall` pieces (20px each). The
-/// box is a column inside a row, so it takes the edges' width.
+/// `content` inside a rounded box `wide` x `tall` pieces ([`PIECE_PX`]
+/// each), `wide` counting both corners. The box is a column inside a row, so
+/// it takes the edges' width.
 fn framed(
    content: &Node,
    wide: u32,
@@ -2711,31 +2852,30 @@ fn framed(
    align: Align,
    paint: Paint,
 ) -> Result<Node, String> {
+   debug_assert!(wide >= 2, "a frame is at least its two corners wide");
+   let across = wide.saturating_sub(2);
    let frame = column(Space::None)?;
-   frame.insert(&frame_edge(TOP_LEFT, wide - 2, TOP_RIGHT, paint)?, None);
+   frame.insert(&frame_edge(TOP_LEFT, across, TOP_RIGHT, paint)?, None);
    let middle = row(Space::None)?;
-   middle.insert(&rule(tall * 20, paint)?, None);
-   let inner = stack(Space::None, align, false, false)?;
-   // An empty picture exactly as wide as the edges between the corners, so
-   // the right side lands under the right corner (the row doesn't stretch
-   // what's between its sides).
-   inner.insert(&picture(String::new(), (wide - 2) * 20, 1)?, None);
+   middle.insert(&rule(tall * PIECE_PX, paint)?, None);
+   let inner = aligned_column(Space::None, align)?;
+   // Exactly as wide as the edges between the corners, so the right side
+   // lands under the right corner (the row doesn't stretch what's between
+   // its sides).
+   inner.insert(&spacer(across * PIECE_PX, 1)?, None);
    inner.insert(content, None);
    middle.insert(&inner, None);
-   middle.insert(&rule(tall * 20, paint)?, None);
+   middle.insert(&rule(tall * PIECE_PX, paint)?, None);
    frame.insert(&middle, None);
-   frame.insert(
-      &frame_edge(BOTTOM_LEFT, wide - 2, BOTTOM_RIGHT, paint)?,
-      None,
-   );
+   frame.insert(&frame_edge(BOTTOM_LEFT, across, BOTTOM_RIGHT, paint)?, None);
    let fit = row(Space::None)?;
    fit.insert(&frame, None);
-   let place = stack(Space::None, align, false, false)?;
+   let place = aligned_column(Space::None, align)?;
    place.insert(&fit, None);
    Ok(place)
 }
 
-/// The two panes of the top frame, in 20px pieces: with the corners and the
+/// The two panes of the top frame, in pieces: with the corners and the
 /// divider, 46 pieces, about the sections' width.
 const LIVE_PANE: u32 = 27;
 const STATUS_PANE: u32 = 16;
@@ -2766,34 +2906,36 @@ fn framed_split(panes: &[(Node, u32)], tall: u32, paint: Paint) -> Result<Node, 
    let frame = column(Space::None)?;
    frame.insert(&edge(TOP_LEFT_FLUSH, Piece::TeeDown, TOP_RIGHT)?, None);
    let middle = row(Space::None)?;
-   middle.insert(&rule_of(Piece::DownFlush, tall * 20, paint)?, None);
+   middle.insert(&rule_of(Piece::DownFlush, tall * PIECE_PX, paint)?, None);
    for (content, width) in panes {
-      let inner = stack(Space::None, Align::Start, false, false)?;
-      // An empty picture exactly as wide as the pane, so the next line lands
-      // under its ┬ (the row doesn't stretch what's between its lines).
-      inner.insert(&picture(String::new(), width * 20, 1)?, None);
+      let inner = aligned_column(Space::None, Align::Start)?;
+      // Exactly as wide as the pane, so the next line lands under its ┬
+      // (the row doesn't stretch what's between its lines).
+      inner.insert(&spacer(width * PIECE_PX, 1)?, None);
       inner.insert(content, None);
       middle.insert(&inner, None);
-      middle.insert(&rule(tall * 20, paint)?, None);
+      middle.insert(&rule(tall * PIECE_PX, paint)?, None);
    }
    frame.insert(&middle, None);
    frame.insert(&edge(BOTTOM_LEFT_FLUSH, Piece::TeeUp, BOTTOM_RIGHT)?, None);
    let fit = row(Space::None)?;
    fit.insert(&frame, None);
-   let place = stack(Space::None, Align::Start, false, false)?;
+   let place = aligned_column(Space::None, Align::Start)?;
    place.insert(&fit, None);
    Ok(place)
 }
 
 /// The gap between search results, both across and between rows.
 const RESULT_GAP: Space = Space::Xl;
+/// [`RESULT_GAP`] in pixels.
+const RESULT_GAP_PX: u32 = 24;
 /// The search box's width in frame pieces: the same 46 as the top frame.
 const RESULTS_PANE: u32 = 44;
 
 /// About how many rows the results wrap to. Each is its art, then its name
-/// as a button (text plus 16px padding each side). Measured on screen,
-/// "Call of Duty" is a 93px button, about 5.1px a character; 5.8 leaves a
-/// little room so a guess errs towards a taller box.
+/// as a button (text plus 16px padding each side). Discord's button font
+/// averages about 5.1px a character; 5.8 leaves a little room so a guess
+/// errs towards a taller box.
 ///
 /// The box's content is as wide as it wants (it sits in a row), so a
 /// wrapping stack would never wrap: the results are split into rows here.
@@ -2803,8 +2945,9 @@ const RESULTS_PANE: u32 = 44;
    reason = "pixel and character counts, far under f32's range"
 )]
 fn result_rows(names: &[String]) -> Vec<usize> {
-   let room = (RESULTS_PANE * 20 - 40) as f32;
-   let gap = 24.0;
+   // The pane, less a 40px margin, so a guess errs towards more rows.
+   let room = (RESULTS_PANE * PIECE_PX - 40) as f32;
+   let gap = RESULT_GAP_PX as f32;
    let mut rows = vec![];
    let (mut count, mut used) = (0, 0.0);
    for name in names {
@@ -2841,19 +2984,22 @@ fn result_name(name: &str) -> String {
 /// `content` in a rounded box as wide as the page, like a search bar's
 /// dropdown: `rows` rows of results under a label, or one line if `rows` is 0.
 fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
-   let art = PREDICTION_ART;
-   // Label line, its gap, then the rows and the gaps between them.
+   // At most one row per result, which also keeps the sum below small.
+   let rows = rows.min(u32::try_from(PREDICTED).unwrap_or(u32::MAX));
+   // A line of text alone; else the label line and its gap, then the rows
+   // and the gaps between them.
    let height = if rows == 0 {
       19
    } else {
-      25 + rows * art + (rows - 1) * 24
+      25 + rows * PREDICTION_ART + (rows - 1) * RESULT_GAP_PX
    };
-   let tall = (height + 12).div_ceil(20).max(2);
+   // Plus the padding above and below.
+   let tall = (height + 12).div_ceil(PIECE_PX).max(2);
    let padded = column(Space::None)?;
-   padded.insert(&picture(String::new(), 0, 6)?, None);
+   padded.insert(&spacer(0, 6)?, None);
    padded.insert(content, None);
    framed_split(
-      &[(pane(&padded, LIVE_X - 20)?, RESULTS_PANE)],
+      &[(pane(&padded, LIVE_X - PIECE_PX)?, RESULTS_PANE)],
       tall,
       Paint::Faint,
    )
@@ -2872,21 +3018,24 @@ fn swap_child(parent: &Node, slot: &mut Option<Node>, fresh: Node) {
 /// width. (A stretched row makes a column inside it take 100% of the row,
 /// which shoves its other items about.)
 fn unstretched(content: &Node) -> Result<Node, String> {
-   let holder = stack(Space::None, Align::Start, false, false)?;
+   let holder = aligned_column(Space::None, Align::Start)?;
    holder.insert(content, None);
    Ok(holder)
 }
 
 /// Where the live pane's content starts, from the frame's left edge: 26px in
 /// from the line on its left, which is on the frame's edge, so 6px past its
-/// 20px side piece. The status pane's content is 16px past the divider's
-/// piece, which the line runs through the middle of: 26px too.
+/// 20px side piece. The status pane's content is [`STATUS_X`] past the
+/// divider's piece, which the line runs through the middle of: 26px too.
 const LIVE_X: u32 = 26;
+const STATUS_X: u32 = 16;
+/// How tall the top frame's sides are, in pieces.
+const TOP_FRAME_TALL: u32 = 7;
 
 /// A pane of the top frame: its content, `pad` past the piece on its left.
 fn pane(content: &Node, pad: u32) -> Result<Node, String> {
    let padded = row(Space::None)?;
-   padded.insert(&picture(String::new(), pad, 0)?, None);
+   padded.insert(&spacer(pad, 0)?, None);
    padded.insert(content, None);
    Ok(padded)
 }
@@ -2894,15 +3043,45 @@ fn pane(content: &Node, pad: u32) -> Result<Node, String> {
 /// How wide the status labels' column is (icon, gap, "Status Priority").
 const STATUS_LABEL_W: u32 = 132;
 
-/// What's active, for the Status Details pane: icon, label, value and the
-/// value's colour, if any.
-fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)> {
+/// Which row of Status Details a [`StatusLine`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+   Status,
+   Source,
+   Platform,
+   Title,
+   Art,
+   Priority,
+}
+
+/// One row of Status Details: icon, label, value and the value's colour, if
+/// any.
+struct StatusLine {
+   detail: Detail,
+   icon:   Icon,
+   label:  &'static str,
+   value:  String,
+   color:  Option<u32>,
+}
+
+impl StatusLine {
+   const fn new(detail: Detail, icon: Icon, label: &'static str, value: String) -> Self {
+      Self {
+         detail,
+         icon,
+         label,
+         value,
+         color: None,
+      }
+   }
+}
+
+/// What's active, for the Status Details pane.
+fn status_lines(state: &State) -> Vec<StatusLine> {
    let config = &state.config;
-   let source = match state.active_game() {
-      None => "Nothing picked",
-      Some(game) if game.id == config.searched.id => "Game search",
-      Some(_) => "Application ID",
-   };
+   let source = state
+      .active_game()
+      .map_or("Nothing picked", |game| state.source_label(&game));
    let title = config.title.trim();
    // Which picture the activity carries: the box art only goes with console
    // and device badges, once found and taken by Discord.
@@ -2933,15 +3112,19 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
       ("Off".to_owned(), GREY)
    };
    vec![
-      (icon(POWER), "Status", status, Some(color)),
-      (icon(SEARCH), "Source", source.to_owned(), None),
-      (
+      StatusLine {
+         color: Some(color),
+         ..StatusLine::new(Detail::Status, icon(POWER), "Status", status)
+      },
+      StatusLine::new(Detail::Source, icon(SEARCH), "Source", source.to_owned()),
+      StatusLine::new(
+         Detail::Platform,
          shrink(platform_icon(&config.platform)),
          "Platform",
          platform_name(&config.platform).unwrap_or("None").to_owned(),
-         None,
       ),
-      (
+      StatusLine::new(
+         Detail::Title,
          icon(PEN),
          "Title",
          if title.is_empty() {
@@ -2949,10 +3132,10 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
          } else {
             format!("“{title}”")
          },
-         None,
       ),
-      (icon(PICTURE), "Activity Art", art.to_owned(), None),
-      (
+      StatusLine::new(Detail::Art, icon(PICTURE), "Activity Art", art.to_owned()),
+      StatusLine::new(
+         Detail::Priority,
          icon(GAMEPAD),
          "Status Priority",
          if config.real_first {
@@ -2961,7 +3144,6 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
             "Custom game first"
          }
          .to_owned(),
-         None,
       ),
    ]
 }
@@ -2969,37 +3151,35 @@ fn status_lines(state: &State) -> Vec<(Icon, &'static str, String, Option<u32>)>
 /// The status lines as a small table: icon and grey label, a faint vertical
 /// line, then the value. Every row is 20px (an icon's height) with no gap,
 /// so the line's pieces meet into one unbroken line down the table.
-fn status_grid(lines: &[(Icon, &'static str, String, Option<u32>)]) -> Result<Node, String> {
+fn status_grid(lines: &[StatusLine]) -> Result<Node, String> {
    // Start-aligned, not stretched: each row keeps its own width, so the
    // label cell's blank holds it to exactly STATUS_LABEL_W.
-   let table = stack(Space::None, Align::Start, false, false)?;
-   for (glyph, label, value, color) in lines {
-      let line = row(Space::None)?;
+   let table = aligned_column(Space::None, Align::Start)?;
+   for line in lines {
+      let cells = row(Space::None)?;
       // The label column, held to one width so the line runs straight.
       let name_cell = column(Space::None)?;
-      name_cell.insert(&picture(String::new(), STATUS_LABEL_W, 0)?, None);
+      name_cell.insert(&spacer(STATUS_LABEL_W, 0)?, None);
       let name = row(Space::Sm)?;
-      name.insert(&node(STATIC, &Component::Icon(glyph.clone()))?, None);
-      name.insert(&text(label, TextStyle::Muted)?, None);
+      name.insert(&node(STATIC, &Component::Icon(line.icon.clone()))?, None);
+      name.insert(&text(line.label, TextStyle::Muted)?, None);
       name_cell.insert(&name, None);
-      line.insert(&name_cell, None);
-      line.insert(&frame_piece(Piece::Down, Paint::Faint)?, None);
-      line.insert(&picture(String::new(), 6, 0)?, None);
-      line.insert(&colored(value, TextStyle::Body, *color)?, None);
-      table.insert(&line, None);
+      cells.insert(&name_cell, None);
+      cells.insert(&frame_piece(Piece::Down, Paint::Faint)?, None);
+      cells.insert(&spacer(6, 0)?, None);
+      cells.insert(&colored(&line.value, TextStyle::Body, line.color)?, None);
+      table.insert(&cells, None);
    }
    Ok(table)
 }
 
 /// The platforms in one line, sharing the width equally: each an 80px
 /// square around its logo (the most that fits ten across) with its name
-/// under it. The selected one's square is outlined in its platform's colour
-/// and its name is a badge in that colour (Sunbird's buttons only come in
-/// blue, grey and red); the rest are faint squares with grey buttons.
-///
-/// Until `filed`, every square is drawn in its platform's colour as icons
-/// (grey for a moment), so Sunbird files all of them for later pictures.
-fn platform_grid(platform: &str, filed: bool) -> Result<Node, String> {
+/// under it. The selected one's square is outlined at full strength and its
+/// name is the highlighted button; the rest are faint squares with plain
+/// buttons. (Sunbird draws icons only in its grey and has no coloured
+/// outline, so the platform's colour shows on the card's badge instead.)
+fn platform_grid(platform: &str) -> Result<Node, String> {
    let line = node(
       STATIC,
       &Component::Scroll(Scroll {
@@ -3008,23 +3188,16 @@ fn platform_grid(platform: &str, filed: bool) -> Result<Node, String> {
       }),
    )?;
    for (at, (value, label)) in (0u32..).zip(PLATFORMS) {
-      let cell = stack(Space::Sm, Align::Center, false, false)?;
+      let cell = aligned_column(Space::Sm, Align::Center)?;
       let logo = node(STATIC, &Component::Icon(platform_icon(value)))?;
       let picked = value == platform;
-      let color = platform_color(value);
-      let paint = if !filed || picked {
-         Paint::Accent { color, filed }
-      } else {
-         Paint::Faint
-      };
+      let paint = if picked { Paint::Strong } else { Paint::Faint };
       cell.insert(&framed(&logo, 4, 2, Align::Center, paint)?, None);
-      // Every name is the same kind of button, the selected one highlighted
-      // (Sunbird's highlight is always blurple; the square carries the
-      // platform's colour). Sunbird draws a button's label, never its icon.
+      // Every name is the same kind of button, the selected one highlighted.
       cell.insert(
          &node(
             PLATFORM_BASE + at,
-            &button_component(label, GAMEPAD, ButtonStyle::Secondary, picked),
+            &button_component(label, None, ButtonStyle::Secondary, picked),
          )?,
          None,
       );
@@ -3037,10 +3210,18 @@ fn glyph(path: &str) -> Result<Node, String> {
    node(STATIC, &Component::Icon(icon(path)))
 }
 
-fn button_component(label: &str, path: &str, style: ButtonStyle, active: bool) -> Component {
+/// A button. Sunbird's menu pages draw only a button's label; its icon shows
+/// on the account bar button (`ButtonStyle::Icon`). The menu's field buttons
+/// still carry a fitting icon, for a host that draws it.
+fn button_component(
+   label: &str,
+   path: Option<&str>,
+   style: ButtonStyle,
+   active: bool,
+) -> Component {
    Component::Button(Button {
       label: label.to_owned(),
-      icon: Some(icon(path)),
+      icon: path.map(icon),
       style,
       active,
       disabled: false,
@@ -3048,7 +3229,7 @@ fn button_component(label: &str, path: &str, style: ButtonStyle, active: bool) -
 }
 
 fn button(tag: u32, label: &str, path: &str, style: ButtonStyle) -> Result<Node, String> {
-   node(tag, &button_component(label, path, style, false))
+   node(tag, &button_component(label, Some(path), style, false))
 }
 
 fn input(tag: u32, initial: &str, placeholder: &str, style: InputStyle) -> Result<Node, String> {
@@ -3085,9 +3266,9 @@ fn section(label: &str) -> Result<Node, String> {
 }
 
 /// A text box with its button on the right.
-fn field_row(field: &Node, button: &Node) -> Result<Node, String> {
+fn field_row(input_node: &Node, button: &Node) -> Result<Node, String> {
    let line = row(Space::Sm)?;
-   line.insert(field, None);
+   line.insert(input_node, None);
    line.insert(button, None);
    Ok(line)
 }
@@ -3123,7 +3304,7 @@ fn define_settings(config: &Config) {
    define(&[
       Spec {
          key:         ENABLED_KEY.to_owned(),
-         title:       "Show my custom game".to_owned(),
+         title:       ENABLED_LABEL.to_owned(),
          description: Some(
             "Changes show by themselves. If one doesn't, set your status to Idle once, then \
              switch back. If you flip the switch in the menu, this one may still show the old \
@@ -3138,12 +3319,11 @@ fn define_settings(config: &Config) {
       Spec {
          key:         OPEN_KEY.to_owned(),
          title:       "Open menu".to_owned(),
-         description: Some(
+         description: Some(format!(
             "Pick a game, a platform badge and a title. Also in the account bar at the bottom \
-             left (tested on Discord v2.0.1000825; on other versions that button may not show, so \
-             use this one)."
-               .to_owned(),
-         ),
+             left (tested on Discord {TESTED_DISCORD}; on other versions that button may not \
+             show, so use this one)."
+         )),
          kind:        Kind::Button(Some(icon(JOYSTICK))),
       },
    ]);
@@ -3173,8 +3353,8 @@ impl CardView {
       let game = state.active_game().map(|game| state.known(&game));
       let since = game
          .as_ref()
-         .filter(|game| state.started.0 == game.id)
-         .map(|_| state.started.1);
+         .filter(|game| state.started.id == game.id)
+         .map(|_| state.started.at);
       Self {
          enabled: state.config.enabled,
          game,
@@ -3242,8 +3422,7 @@ impl CardView {
       let header = row(Space::Xs)?;
       if self.enabled {
          // Discord's own font, at the size the logo beside it is drawn.
-         let line = badge_line(&self.platform).replace(" (no console badge)", "");
-         header.insert(&text(&line, TextStyle::Body)?, None);
+         header.insert(&text(&playing_line(&self.platform), TextStyle::Body)?, None);
          header.insert(
             &node(
                STATIC,
@@ -3298,8 +3477,13 @@ fn frame_titles() -> Result<Node, String> {
    live_title.insert(&text("Live Activity", TextStyle::Heading)?, None);
    live_title.insert(&badge("PREVIEW", PREVIEW_PILL)?, None);
    let titles = row(Space::None)?;
-   let first = stack(Space::None, Align::Start, false, false)?;
-   first.insert(&picture(String::new(), 20 * LIVE_PANE + 30, 0)?, None);
+   let first = aligned_column(Space::None, Align::Start)?;
+   // The live pane, its side piece, and the divider piece's half up to its
+   // line.
+   first.insert(
+      &spacer(PIECE_PX * LIVE_PANE + PIECE_PX + PIECE_PX / 2, 0)?,
+      None,
+   );
    first.insert(&live_title, None);
    titles.insert(&first, None);
    titles.insert(&text("Status Details", TextStyle::Heading)?, None);
@@ -3367,19 +3551,22 @@ fn title_section(title: &str) -> Result<Node, String> {
    Ok(block)
 }
 
-/// Where the plugin works and what it was tested on, at the page's foot.
+/// Where the plugin works and what it was tested on, at the page's foot, one
+/// short line each (a long one runs off the page).
 fn support_lines() -> Result<Node, String> {
    let lines = column(Space::Xs)?;
-   for (path, line) in [MONITOR, INFO].into_iter().zip(SUPPORT_LINES) {
-      let row = row(Space::Sm)?;
-      row.insert(&glyph(path)?, None);
-      row.insert(&text(line, TextStyle::Muted)?, None);
-      lines.insert(&row, None);
+   let tested = format!("Tested on Sunbird v0.8.2 and Discord {TESTED_DISCORD}.");
+   for (path, note) in [(MONITOR, WORKS_ON), (INFO, tested.as_str())] {
+      let line = row(Space::Sm)?;
+      line.insert(&glyph(path)?, None);
+      line.insert(&text(note, TextStyle::Muted)?, None);
+      lines.insert(&line, None);
    }
    Ok(lines)
 }
 
-/// About, as the JS plugin's header and notices gave it.
+/// About: the plugin's name, version and author, what it does, and where its
+/// code lives.
 fn about_section() -> Result<Node, String> {
    let about = column(Space::Sm)?;
    let heading = row(Space::Xs)?;
@@ -3389,7 +3576,7 @@ fn about_section() -> Result<Node, String> {
    about.insert(
       &text(
          &format!(
-            "{PAGE_TITLE} · v{} Rust edition · by the_steb",
+            "{PAGE_TITLE} · v{} Rust edition · by {AUTHOR}",
             env!("CARGO_PKG_VERSION")
          ),
          TextStyle::Body,
@@ -3401,28 +3588,101 @@ fn about_section() -> Result<Node, String> {
    Ok(about)
 }
 
-/// Builds the menu, opens it, and keeps the nodes that change in a [`Page`].
+/// What the menu is built from, read from the state at once.
 #[expect(
-   clippy::too_many_lines,
-   reason = "one pass over the menu's sections, ending in the Page that holds their live nodes"
+   clippy::struct_excessive_bools,
+   reason = "a copy of independent settings"
 )]
+struct MenuSnapshot {
+   view:       CardView,
+   lines:      Vec<StatusLine>,
+   enabled:    bool,
+   manual:     String,
+   platform:   String,
+   title:      String,
+   real_first: bool,
+   grid:       bool,
+   posters:    bool,
+   box_art:    bool,
+}
+
+impl MenuSnapshot {
+   fn of(state: &State) -> Self {
+      let config = &state.config;
+      Self {
+         view:       CardView::of(state),
+         lines:      status_lines(state),
+         enabled:    config.enabled,
+         manual:     config.manual.clone(),
+         platform:   config.platform.clone(),
+         title:      config.title.clone(),
+         real_first: config.real_first,
+         grid:       state.grid,
+         posters:    state.posters,
+         box_art:    config.box_art,
+      }
+   }
+}
+
+/// The top of the menu and the nodes in it that change.
+struct NowPlaying {
+   block:          Node,
+   card:           Node,
+   parts:          Vec<Node>,
+   timer:          Option<Node>,
+   status:         Node,
+   status_grid:    Node,
+   enabled_switch: Node,
+}
+
+/// Now playing: one frame split in two, the live preview on the left and
+/// what's active on the right, then the main switch and the Activity art
+/// switch. Both panes' contents are swapped on refresh; the frame stays.
+fn now_playing(menu: &MenuSnapshot) -> Result<NowPlaying, String> {
+   let block = column(Space::Sm)?;
+   let card = column(Space::Sm)?;
+   let (parts, timer) = menu.view.parts()?;
+   for part in &parts {
+      card.insert(part, None);
+   }
+   let status = column(Space::None)?;
+   let status_grid = status_grid(&menu.lines)?;
+   status.insert(&status_grid, None);
+   block.insert(&frame_titles()?, None);
+   block.insert(
+      &framed_split(
+         &[
+            (pane(&card, LIVE_X - PIECE_PX)?, LIVE_PANE),
+            (pane(&status, STATUS_X)?, STATUS_PANE),
+         ],
+         TOP_FRAME_TALL,
+         Paint::Faint,
+      )?,
+      None,
+   );
+   let (switch, enabled_switch) = switch_block(
+      ENABLED,
+      ENABLED_LABEL,
+      menu.enabled,
+      "Turn it off to go back to your normal activity.",
+   )?;
+   block.insert(&switch, None);
+   // Near the preview, since it changes the art the card shows.
+   block.insert(&activity_art_row(menu.box_art)?, None);
+   Ok(NowPlaying {
+      block,
+      card,
+      parts,
+      timer,
+      status,
+      status_grid,
+      enabled_switch,
+   })
+}
+
+/// Builds the menu, opens it, and keeps the nodes that change in a [`Page`].
 fn open(generation: u64) -> Result<(), String> {
-   let (view, enabled, manual, platform, title, real_first, grid, posters, filed, box_art) =
-      with(|state| {
-         (
-            CardView::of(state),
-            state.config.enabled,
-            state.config.manual.clone(),
-            state.config.platform.clone(),
-            state.config.title.clone(),
-            state.config.real_first,
-            state.grid,
-            state.posters,
-            state.filed,
-            state.config.box_art,
-         )
-      })
-      .ok_or("not started")?;
+   let menu = with(|state| MenuSnapshot::of(state)).ok_or("not started")?;
 
    let root = node(
       ROOT,
@@ -3433,61 +3693,28 @@ fn open(generation: u64) -> Result<(), String> {
       }),
    )?;
 
-   // Now playing: one frame split in two, the live preview on the left and
-   // what's active on the right. Both panes' contents are swapped on refresh;
-   // the frame stays.
-   let now_playing = column(Space::Sm)?;
-   let card = column(Space::Sm)?;
-   let (parts, timer) = view.parts()?;
-   for part in &parts {
-      card.insert(part, None);
-   }
-   let status = column(Space::None)?;
-   let lines = with(|state| status_lines(state)).unwrap_or_default();
-   let status_grid = status_grid(&lines)?;
-   status.insert(&status_grid, None);
-   now_playing.insert(&frame_titles()?, None);
-   now_playing.insert(
-      &framed_split(
-         &[
-            (pane(&card, LIVE_X - 20)?, LIVE_PANE),
-            (pane(&status, 16)?, STATUS_PANE),
-         ],
-         7,
-         Paint::Faint,
-      )?,
-      None,
-   );
-   let (block, enabled_switch) = switch_block(
-      ENABLED,
-      ENABLED_LABEL,
-      enabled,
-      "Turn it off to go back to your normal activity.",
-   )?;
-   now_playing.insert(&block, None);
-   // Near the preview, since it changes the art the card shows.
-   now_playing.insert(&activity_art_row(box_art)?, None);
-   root.insert(&now_playing, None);
+   let top = now_playing(&menu)?;
+   root.insert(&top.block, None);
    root.insert(&node(STATIC, &Component::Divider)?, None);
 
-   let (game, predictions, recents) = game_section(grid, posters)?;
+   let (game, predictions, recents) = game_section(menu.grid, menu.posters)?;
    root.insert(&game, None);
-   root.insert(&manual_section(&manual)?, None);
+   root.insert(&manual_section(&menu.manual)?, None);
    root.insert(&node(STATIC, &Component::Divider)?, None);
 
    // Display: the badge, the title, real games
    let display = section("PLATFORM BADGE")?;
-   // The grid is rebuilt on refresh, so the coloured outline follows the pick.
+   // The grid is rebuilt on refresh, so the outline follows the pick.
    let platform_area = column(Space::None)?;
-   let grid = platform_grid(&platform, filed)?;
+   let grid = platform_grid(&menu.platform)?;
    platform_area.insert(&grid, None);
    display.insert(&platform_area, None);
    root.insert(&display, None);
-   root.insert(&title_section(&title)?, None);
+   root.insert(&title_section(&menu.title)?, None);
    let (block, real_switch) = switch_block(
       REAL_GAMES,
       REAL_GAMES_LABEL,
-      real_first,
+      menu.real_first,
       "When Discord detects a game you're actually playing, show that instead.",
    )?;
    root.insert(&block, None);
@@ -3504,16 +3731,16 @@ fn open(generation: u64) -> Result<(), String> {
          _mounted: mounted,
          _root: root,
          generation,
-         card,
-         parts,
-         timer,
-         status,
-         status_grid: Some(status_grid),
-         enabled_switch,
+         card: top.card,
+         parts: top.parts,
+         timer: top.timer,
+         status: top.status,
+         status_grid: Some(top.status_grid),
+         enabled_switch: top.enabled_switch,
          real_switch,
          drawn_recent: vec![],
          drawn_played: vec![],
-         title_draft: title.clone(),
+         title_draft: menu.title,
          predictions,
          predicted: vec![],
          recents,
@@ -3521,7 +3748,7 @@ fn open(generation: u64) -> Result<(), String> {
          platform_area,
          platform_grid: Some(grid),
          query: String::new(),
-         manual,
+         manual: menu.manual,
          typed_at: 0,
          waiting: false,
          shown: vec![],
@@ -3557,35 +3784,42 @@ fn refresh_page() {
       };
       let (recent, played) = (posters(&recent), posters(&played));
       let grid = state.grid;
-      let filed = state.filed;
       let Some(page) = state.page.as_mut() else {
          return;
       };
 
-      for old in page.parts.drain(..) {
-         page.card.remove(&old);
-      }
-      if let Ok((parts, timer)) = view.parts() {
-         for part in &parts {
-            page.card.insert(part, None);
-         }
-         page.parts = parts;
-         page.timer = timer;
+      // Built before the old parts go, so a failure leaves the card as it was.
+      match view.parts() {
+         Ok((parts, timer)) => {
+            for old in page.parts.drain(..) {
+               page.card.remove(&old);
+            }
+            for part in &parts {
+               page.card.insert(part, None);
+            }
+            page.parts = parts;
+            page.timer = timer;
+         },
+         Err(err) => write(Level::Warn, &format!("card: {err}")),
       }
 
-      let _ = page.enabled_switch.update(&Component::Toggle(Toggle {
-         label: ENABLED_LABEL.to_owned(),
-         on:    enabled,
-      }));
-      let _ = page.real_switch.update(&Component::Toggle(Toggle {
-         label: REAL_GAMES_LABEL.to_owned(),
-         on:    real_first,
-      }));
+      for (switch, label, on) in [
+         (&page.enabled_switch, ENABLED_LABEL, enabled),
+         (&page.real_switch, REAL_GAMES_LABEL, real_first),
+      ] {
+         let toggle = Component::Toggle(Toggle {
+            label: label.to_owned(),
+            on,
+         });
+         if let Err(err) = switch.update(&toggle) {
+            write(Level::Warn, &format!("{label}: {}", err.name()));
+         }
+      }
 
       if let Ok(fresh) = status_grid(&lines) {
          swap_child(&page.status, &mut page.status_grid, fresh);
       }
-      if let Ok(fresh) = platform_grid(&platform, filed) {
+      if let Ok(fresh) = platform_grid(&platform) {
          swap_child(&page.platform_area, &mut page.platform_grid, fresh);
       }
 
@@ -3644,16 +3878,16 @@ fn options_row(grid: bool, posters: bool) -> Result<Node, String> {
          "Layout",
          two_way(
             VIEW_SWITCH,
-            [("grid", "Grid"), ("list", "List")],
-            if grid { "grid" } else { "list" },
+            [(VIEW_GRID, "Grid"), (VIEW_LIST, "List")],
+            if grid { VIEW_GRID } else { VIEW_LIST },
          )?,
       ),
       (
          "Art",
          two_way(
             ART_SWITCH,
-            [("square", "Square"), ("poster", "Poster")],
-            if posters { "poster" } else { "square" },
+            [(ART_SQUARE, "Square"), (ART_POSTER, "Poster")],
+            if posters { ART_POSTER } else { ART_SQUARE },
          )?,
       ),
    ] {
@@ -3678,8 +3912,15 @@ fn activity_art_row(box_art: bool) -> Result<Node, String> {
          ACTIVITY_ART_SWITCH,
          // Non-breaking spaces: Discord's segmented control wraps a label at
          // its space ("Game" / "icon" on two lines), and has no width option.
-         [("icon", "Game\u{a0}icon"), ("boxart", "Box\u{a0}art")],
-         if box_art { "boxart" } else { "icon" },
+         [
+            (ACTIVITY_ICON, "Game\u{a0}icon"),
+            (ACTIVITY_BOX_ART, "Box\u{a0}art"),
+         ],
+         if box_art {
+            ACTIVITY_BOX_ART
+         } else {
+            ACTIVITY_ICON
+         },
       )?,
       None,
    );
@@ -3697,17 +3938,12 @@ fn activity_art_row(box_art: bool) -> Result<Node, String> {
 
 /// One game in a grid: its art, its full name, then its buttons.
 fn tile(game: &Game, art: Option<&(String, bool)>, buttons: &[Node]) -> Result<Node, String> {
-   let item = stack(Space::Xs, Align::Center, false, false)?;
+   let item = aligned_column(Space::Xs, Align::Center)?;
    if let Some((url, portrait)) = art {
       let height = if *portrait { POSTER_H } else { POSTER_W };
       item.insert(&picture(url.clone(), POSTER_W, height)?, None);
    }
-   let name = if game.name.is_empty() {
-      "Unknown game"
-   } else {
-      &game.name
-   };
-   item.insert(&text(name, TextStyle::Body)?, None);
+   item.insert(&text(game.display_name(), TextStyle::Body)?, None);
    let line = row(Space::Xs)?;
    for button in buttons {
       line.insert(button, None);
@@ -3733,11 +3969,11 @@ fn grid_of(tiles: &[Node], height: u32) -> Result<Node, String> {
    let filler = (columns - tiles.len() % columns) % columns;
    for (at, tile) in tiles.iter().enumerate() {
       let cell = column(Space::None)?;
-      let line = stack(Space::Sm, Align::Center, true, false)?;
+      let line = row(Space::Sm)?;
       line.insert(tile, None);
       let last_in_row = at % columns == columns - 1 || at + 1 == tiles.len();
       if !last_in_row {
-         line.insert(&vertical_rule(height)?, None);
+         line.insert(&rule(height, Paint::Faint)?, None);
       }
       cell.insert(&line, None);
       grid.insert(&cell, None);
@@ -3747,6 +3983,9 @@ fn grid_of(tiles: &[Node], height: u32) -> Result<Node, String> {
    }
    Ok(grid)
 }
+
+/// About how tall a grid tile's name and buttons are, under its art.
+const TILE_TEXT_H: u32 = 60;
 
 /// One recents group: as a grid, posters side by side with the name and the
 /// Load / Remove buttons under each; as a list, one game per row with its
@@ -3766,21 +4005,14 @@ fn shelf(
    let load = |at: u32| {
       node(
          base + at,
-         &button_component("Load", GAMEPAD, ButtonStyle::Primary, false),
+         &button_component("Load", None, ButtonStyle::Primary, false),
       )
    };
    let remove = |at: u32| {
       node(
          base + REMOVE_OFFSET + at,
-         &button_component("Remove", GAMEPAD, ButtonStyle::Secondary, false),
+         &button_component("Remove", None, ButtonStyle::Secondary, false),
       )
-   };
-   let name_of = |game: &Game| {
-      if game.name.is_empty() {
-         "Unknown game".to_owned()
-      } else {
-         game.name.clone()
-      }
    };
 
    if grid {
@@ -3800,7 +4032,7 @@ fn shelf(
          })
          .max()
          .unwrap_or(POSTER_W);
-      block.insert(&grid_of(&tiles, tallest + 60)?, None);
+      block.insert(&grid_of(&tiles, tallest + TILE_TEXT_H)?, None);
    } else {
       let list = column(Space::Sm)?;
       for (at, (game, poster)) in (0u32..).zip(games) {
@@ -3814,7 +4046,7 @@ fn shelf(
             line.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
          }
          let info = column(Space::Xs)?;
-         info.insert(&text(&name_of(game), TextStyle::Body)?, None);
+         info.insert(&text(game.display_name(), TextStyle::Body)?, None);
          info.insert(&text(&format!("ID {}", game.id), TextStyle::Muted)?, None);
          line.insert(&info, None);
          line.insert(&load(at)?, None);
@@ -3846,9 +4078,9 @@ fn forget(base: u32, at: usize) {
          return;
       };
       let (list, key) = if base == RECENT_BASE {
-         (&mut state.recent, "recentCustom")
+         (&mut state.recent, RECENT_KEY)
       } else {
-         (&mut state.played, "recentPlayed")
+         (&mut state.played, PLAYED_KEY)
       };
       list.retain(|game| game.id != id);
       save_games(key, list);
@@ -3860,25 +4092,26 @@ fn forget(base: u32, at: usize) {
 /// it's needed; then the change is applied like any other.
 fn set_activity_art(box_art: bool) {
    with(|state| state.config.box_art = box_art);
-   save(
-      "activityArt",
-      if box_art { "\"boxart\"" } else { "\"icon\"" },
+   save_text(
+      ACTIVITY_ART_KEY,
+      if box_art {
+         ACTIVITY_BOX_ART
+      } else {
+         ACTIVITY_ICON
+      },
    );
    refresh_page();
 }
 
 fn set_view(grid: bool) {
    with(|state| state.grid = grid);
-   save("recentsView", if grid { "\"grid\"" } else { "\"list\"" });
+   save_text(VIEW_KEY, if grid { VIEW_GRID } else { VIEW_LIST });
    refresh_page();
 }
 
 async fn set_art(posters: bool) {
    with(|state| state.posters = posters);
-   save(
-      "artStyle",
-      if posters { "\"poster\"" } else { "\"square\"" },
-   );
+   save_text(ART_KEY, if posters { ART_POSTER } else { ART_SQUARE });
    refresh_page();
    if posters {
       fetch_portraits().await;
@@ -3960,7 +4193,9 @@ fn word_typos(typed: &str, word: &str) -> Option<usize> {
    if word.starts_with(typed) {
       return Some(0);
    }
-   let allowed = match typed.len() {
+   // Counted in characters, not bytes: "é" or "ゲ" is one letter.
+   let typed_len = typed.chars().count();
+   let allowed = match typed_len {
       0..=3 => return None,
       4..=7 => 1,
       _ => 2,
@@ -3974,7 +4209,7 @@ fn word_typos(typed: &str, word: &str) -> Option<usize> {
    if start != first && start != second {
       return None;
    }
-   if word.len() + allowed < typed.len() || typed.bytes().all(|b| b.is_ascii_digit()) {
+   if word.chars().count() + allowed < typed_len || typed.bytes().all(|b| b.is_ascii_digit()) {
       return None;
    }
    let typed = typed.chars().collect::<Vec<_>>();
@@ -4058,7 +4293,7 @@ fn predict() {
             matches_for(games, &state.search.keys, &query)
                .into_iter()
                .take(PREDICTED)
-               .map(|at| games[at].clone())
+               .filter_map(|at| games.get(at).cloned())
                .collect::<Vec<_>>()
          },
          _ => vec![],
@@ -4085,84 +4320,70 @@ fn predict() {
          page.predictions.insert(&boxed, None);
          page.predicted.push(boxed);
       }
-      // Compact chips (small square art + the name as a button), side by
-      // side and wrapping, in a rounded box like a search bar's dropdown.
-      // They look nothing like the recents' poster tiles, so the two don't
-      // mix.
-      let names = shown
-         .iter()
-         .map(|game| result_name(&game.name))
-         .collect::<Vec<_>>();
-      let layout = result_rows(&names);
-      if !shown.is_empty()
-         && let Ok(chips) = stack(RESULT_GAP, Align::Start, false, false)
-      {
-         let mut lines = layout.iter().copied();
-         let mut left = 0;
-         let mut line: Option<Node> = None;
-         for (at, (game, name)) in (0u32..).zip(shown.iter().zip(&names)) {
-            if left == 0 {
-               if let Some(done) = line.take() {
-                  chips.insert(&done, None);
-               }
-               left = lines.next().unwrap_or(usize::MAX);
-               line = row(RESULT_GAP).ok();
-            }
-            left -= 1;
-            let (Some(current), Ok(chip)) = (&line, row(Space::Xs)) else {
-               continue;
-            };
-            if let Some(url) = game.icon_url()
-               && let Ok(art) = picture(url, PREDICTION_ART, PREDICTION_ART)
-            {
-               chip.insert(&art, None);
-            }
-            let picked = game.id == chosen;
-            if let Ok(pick) = node(
-               PREDICT_BASE + at,
-               &button_component(name, GAMEPAD, ButtonStyle::Pill, picked),
-            ) {
-               chip.insert(&pick, None);
-            }
-            current.insert(&chip, None);
-         }
-         if let Some(done) = line.take() {
-            chips.insert(&done, None);
-         }
-         if let Ok(block) = column(Space::Sm)
-            && let Ok(label) = text("SEARCH RESULTS", TextStyle::Label)
-         {
-            block.insert(&label, None);
-            block.insert(&chips, None);
-            if let Ok(boxed) = results_box(&block, u32::try_from(layout.len()).unwrap_or(u32::MAX))
-            {
+      if !shown.is_empty() {
+         match results_block(&shown, &chosen) {
+            Ok(boxed) => {
                page.predictions.insert(&boxed, None);
                page.predicted.push(boxed);
-            }
+            },
+            Err(err) => write(Level::Warn, &format!("search results: {err}")),
          }
       }
       page.shown = shown;
    });
 }
 
+/// The search results in their box: compact chips (small square art and the
+/// name as a button), side by side over as many rows as they need, in a
+/// rounded box like a search bar's dropdown. They look nothing like the
+/// recents' poster tiles, so the two don't mix.
+fn results_block(shown: &[Game], chosen: &str) -> Result<Node, String> {
+   let names = shown
+      .iter()
+      .map(|game| result_name(&game.name))
+      .collect::<Vec<_>>();
+   let layout = result_rows(&names);
+   let chips = aligned_column(RESULT_GAP, Align::Start)?;
+   let mut results = (0u32..).zip(shown.iter().zip(&names));
+   for &count in &layout {
+      let line = row(RESULT_GAP)?;
+      for (at, (game, name)) in results.by_ref().take(count) {
+         let chip = row(Space::Xs)?;
+         if let Some(url) = game.icon_url() {
+            chip.insert(&picture(url, PREDICTION_ART, PREDICTION_ART)?, None);
+         }
+         let picked = game.id == chosen;
+         chip.insert(
+            &node(
+               PREDICT_BASE + at,
+               &button_component(name, None, ButtonStyle::Pill, picked),
+            )?,
+            None,
+         );
+         line.insert(&chip, None);
+      }
+      chips.insert(&line, None);
+   }
+   let block = column(Space::Sm)?;
+   block.insert(&text("SEARCH RESULTS", TextStyle::Label)?, None);
+   block.insert(&chips, None);
+   results_box(&block, u32::try_from(layout.len()).unwrap_or(0))
+}
+
 /// Makes `game` the shown game, remembers it, and says so.
 fn choose(game: &Game, detail: &str) {
    let settings = with(|state| {
-      state.config.searched = Game {
-         steam: Vec::new(),
-         xbox: Vec::new(),
-         ..game.clone()
-      };
+      state.config.searched = game.stored();
       state.looked_up = game.clone();
       if remember(&mut state.recent, game) {
-         save_games("recentCustom", &state.recent);
+         save_games(RECENT_KEY, &state.recent);
       }
       (state.config.platform.clone(), state.config.title.clone())
    });
    let Some((platform, title)) = settings else {
       return;
    };
-   save("searchedGame", &game.to_json());
+   save(SEARCHED_KEY, &game.to_json());
    show_preview(game, detail, &platform, &title);
    refresh_page();
    predict();
@@ -4183,7 +4404,11 @@ async fn search() {
       return;
    }
    if let Err(err) = detectable_games(false).await {
-      banner("Search failed", &format!("Search failed: {err}"), None);
+      banner(
+         "Search failed",
+         &format!("Couldn't load Discord's game list ({err})."),
+         None,
+      );
       return;
    }
    let next = with(|state| {
@@ -4201,7 +4426,11 @@ async fn search() {
       }
       let games = search.games.as_ref()?;
       let &at = search.matches.get(search.index)?;
-      Some((games[at].clone(), search.index + 1, search.matches.len()))
+      Some((
+         games.get(at)?.clone(),
+         search.index + 1,
+         search.matches.len(),
+      ))
    })
    .flatten();
    match next {
@@ -4217,10 +4446,10 @@ async fn search() {
 }
 
 /// Typing in the search box: the predictions update once typing pauses.
-async fn typed(text: String) {
+async fn typed(query: String) {
    let start = with(|state| {
       let page = state.page.as_mut()?;
-      page.query = text;
+      page.query = query;
       page.typed_at = now();
       (!page.waiting).then(|| {
          page.waiting = true;
@@ -4232,10 +4461,7 @@ async fn typed(text: String) {
       return;
    };
    if detectable_games(true).await.is_err() {
-      write(
-         Level::Warn,
-         "custom-game-activity: couldn't load the game list",
-      );
+      write(Level::Warn, "couldn't load the game list");
    }
    loop {
       sleep(TYPING_PAUSE_MS).await;
@@ -4285,42 +4511,36 @@ async fn use_manual() {
       state.config.manual.clone_from(&raw);
       state.config.searched = Game::default();
    });
-   save("manualId", &quote(&raw));
-   save("searchedGame", &Game::default().to_json());
+   save_text(MANUAL_KEY, &raw);
+   save(SEARCHED_KEY, &Game::default().to_json());
    look_up(raw).await;
-   let game = with(|state| {
+   with(|state| {
       let game = state.looked_up.clone();
       if remember(&mut state.recent, &game) {
-         save_games("recentCustom", &state.recent);
+         save_games(RECENT_KEY, &state.recent);
       }
-      game
    });
    preview_active("Manual ID");
    refresh_page();
-   if game.is_some() {
-      fetch_portraits().await;
-      refresh_page();
-   }
+   fetch_posters_later();
+}
+
+/// Fetches the recents' posters on their own, so the change goes out to the
+/// profile without waiting for them (they don't change what friends see).
+fn fetch_posters_later() {
+   defer(DEFER_POSTERS, 0);
 }
 
 /// Makes the typed title the one shown.
 fn apply_title() {
    let title = with(|state| {
-      // Discord refuses an activity name over 128 characters.
-      let draft: String = state
-         .page
-         .as_ref()?
-         .title_draft
-         .trim()
-         .chars()
-         .take(128)
-         .collect();
+      let draft = clip_name(&state.page.as_ref()?.title_draft);
       state.config.title.clone_from(&draft);
       Some(draft)
    })
    .flatten();
    if let Some(title) = &title {
-      save("title", &quote(title));
+      save_text(TITLE_KEY, title);
    }
    let custom = with(|state| !state.config.title.trim().is_empty()).unwrap_or(false);
    if !preview_active(if custom {
@@ -4342,7 +4562,7 @@ fn set_platform(at: usize) {
       return;
    };
    with(|state| value.clone_into(&mut state.config.platform));
-   save("platform", &quote(value));
+   save_text(PLATFORM_KEY, value);
    refresh_page();
    // Preview the new badge on the chosen game.
    preview_active("");
@@ -4357,11 +4577,11 @@ fn set_enabled(on: bool) {
       // Turned off, the game stops showing: turned back on, its timer
       // starts over instead of counting the time it was off.
       if !on {
-         state.started = (String::new(), 0);
+         state.started = Started::default();
          state.announce = true;
       }
    });
-   save(ENABLED_KEY, if on { "true" } else { "false" });
+   save_bool(ENABLED_KEY, on);
    refresh_page();
    if !on {
       banner(
@@ -4390,19 +4610,9 @@ async fn show_page() {
    // Dropped outside `with`: closing it may call back into the host.
    drop(stale);
    if let Err(err) = open(generation) {
-      write(
-         Level::Warn,
-         &format!("custom-game-activity: open page failed: {err}"),
-      );
+      write(Level::Warn, &format!("open page failed: {err}"));
       toast("Couldn't open the menu on this Discord build.");
       return;
-   }
-   // Once the menu has drawn the selected outline as icons, Sunbird has
-   // filed their SVGs, so they can now be drawn in colour (Paint::Accent).
-   if with(|state| !state.filed).unwrap_or(false) {
-      sleep(300).await;
-      with(|state| state.filed = true);
-      refresh_page();
    }
    // The game list names the recents, links them to Steam and feeds the
    // predictions; then Steam's portrait art.
@@ -4425,10 +4635,13 @@ fn presence_sent() -> bool {
    with(|state| !state.client_d.is_empty()).unwrap_or(false)
 }
 
+/// How often the menu's elapsed timer is redrawn.
+const TIMER_TICK_MS: u32 = 1000;
+
 /// Keeps the menu's elapsed timer ticking while menu `generation` is open.
 async fn tick_timer(generation: u64) {
    loop {
-      sleep(1000).await;
+      sleep(TIMER_TICK_MS).await;
       let alive = with(|state| {
          let view = CardView::of(state);
          let page = state
@@ -4461,11 +4674,7 @@ fn account_label(state: &State) -> String {
    let Some(game) = state.active_game() else {
       return format!("{PAGE_TITLE}: On · No game picked");
    };
-   let method = if game.id == config.searched.id {
-      "Game search"
-   } else {
-      "Application ID"
-   };
+   let method = state.source_label(&game);
    let mut label = format!(
       "{PAGE_TITLE}: On · {} · {method}",
       shown_name(&state.known(&game), &config.title)
@@ -4507,18 +4716,15 @@ fn refresh_account() {
 fn account_button(label: &str) -> Option<(Node, Mounted)> {
    let button = node(
       ACCOUNT_BUTTON,
-      &button_component(label, JOYSTICK, ButtonStyle::Icon, false),
+      &button_component(label, Some(JOYSTICK), ButtonStyle::Icon, false),
    )
    .ok()?;
-   match mount("account-actions", &button) {
+   match mount(Slot::AccountActions.name(), &button) {
       Ok(mounted) => Some((button, mounted)),
       Err(err) => {
          write(
             Level::Info,
-            &format!(
-               "custom-game-activity: no account bar button: {}",
-               err.name()
-            ),
+            &format!("no account bar button: {}", err.name()),
          );
          None
       },
@@ -4555,11 +4761,22 @@ const DEFER_START: u32 = 0;
 const DEFER_APPLY: u32 = 1;
 /// The open menu's timer (`id` = the menu's generation).
 const DEFER_TIMER: u32 = 2;
+/// The recents' posters, after a pick.
+const DEFER_POSTERS: u32 = 3;
 
+/// The gateway op of the presence updates the client sends.
+const PRESENCE_UPDATE: u32 = 3;
+/// The tag of the hook on them (the plugin's only gateway hook).
+const PRESENCE_HOOK: u32 = 0;
+
+// The macro takes literals only: the description is `ABOUT_TEXT` without its
+// full stop, the author is `AUTHOR`, and the version must match Cargo.toml's
+// (the About line shows that one).
 #[sunbird_sdk::plugin(
-   grants: [gateway_send, http, discord_read, discord_write],
+   grants: [gateway_send, http, discord_write],
    platform: "desktop",
-   description: "Show any game as your Playing status, with game search, console badges and custom titles",
+   description: "Show any game as your Playing status, with game search, console badges and \
+                 custom titles",
    version: "2.0.2",
    author: "the_steb",
 )]
@@ -4572,9 +4789,10 @@ impl Plugin for CustomGameActivity {
          .map(str::to_owned);
       let backfill = (!config.searched.id.is_empty() && config.searched.icon.is_empty())
          .then(|| config.searched.id.clone());
-      let hook = intercept(0, 3).map_err(|err| format!("presence hook refused: {err:?}"))?;
+      let hook = intercept(PRESENCE_HOOK, PRESENCE_UPDATE)
+         .map_err(|err| format!("presence hook refused: {err:?}"))?;
       define_settings(&config);
-      let mut recent = load_games("recentCustom");
+      let mut recent = load_games(RECENT_KEY);
       if recent.is_empty() && !config.searched.id.is_empty() {
          recent.push(config.searched.clone());
       }
@@ -4582,16 +4800,15 @@ impl Plugin for CustomGameActivity {
          config,
          search: Search::default(),
          looked_up: Game::default(),
-         started: (String::new(), 0),
+         started: Started::default(),
          recent,
-         played: load_games("recentPlayed"),
+         played: load_games(PLAYED_KEY),
          portraits: BTreeMap::new(),
          xbox: BTreeMap::new(),
          box_art: BTreeMap::new(),
          art_tries: BTreeMap::new(),
-         grid: read("recentsView").and_then(|v| v.text()).as_deref() != Some("list"),
-         posters: read("artStyle").and_then(|v| v.text()).as_deref() != Some("square"),
-         filed: false,
+         grid: read_text(VIEW_KEY).as_deref() != Some(VIEW_LIST),
+         posters: read_text(ART_KEY).as_deref() != Some(ART_SQUARE),
          page: None,
          pages: 0,
          _send_hook: Some(hook),
@@ -4625,6 +4842,10 @@ impl Plugin for CustomGameActivity {
       match tag {
          DEFER_APPLY => apply_now().await,
          DEFER_TIMER => tick_timer(id).await,
+         DEFER_POSTERS => {
+            fetch_portraits().await;
+            refresh_page();
+         },
          _ => {
             // After start: art found once the client has sent an update
             // needs a fresh one; then an unfinished switch is finished.
@@ -4660,9 +4881,10 @@ impl Plugin for CustomGameActivity {
    }
 
    fn gateway_send(_tag: u32, op: u32, d: String) -> Verdict {
-      if op != 3 {
+      if op != PRESENCE_UPDATE {
          return Verdict::Keep;
       }
+      note_played(&d);
       let mut out = rewrite(&d);
       let status = Value::parse(&d)
          .and_then(|payload| payload.get("status"))
@@ -4698,13 +4920,15 @@ fn slot(tag: u32, base: u32, len: usize) -> Option<usize> {
 async fn handle(tag: u32, event: Event) {
    match (tag, event) {
       (ROOT, Event::Dismissed) => {
-         with(|state| state.page = None);
+         // Dropped outside `with`, like in `show_page`.
+         let page = with(|state| state.page.take()).flatten();
+         drop(page);
       },
       (ACCOUNT_BUTTON, Event::Press) => show_page().await,
       (ENABLED, Event::Toggled(on)) => set_enabled(on),
       (REAL_GAMES, Event::Toggled(on)) => {
          with(|state| state.config.real_first = on);
-         save("realGamesFirst", if on { "true" } else { "false" });
+         save_bool(REAL_FIRST_KEY, on);
          refresh_page();
       },
       (SEARCH_INPUT, Event::Input(text)) => typed(text).await,
@@ -4726,10 +4950,10 @@ async fn handle(tag: u32, event: Event) {
          apply_title();
       },
       (TITLE_BUTTON, Event::Press) => apply_title(),
-      (VIEW_SWITCH, Event::Input(value)) => set_view(value != "list"),
-      (ART_SWITCH, Event::Input(value)) => set_art(value != "square").await,
-      (ACTIVITY_ART_SWITCH, Event::Input(value)) => set_activity_art(value != "icon"),
-      (tag, Event::Press) => pressed(tag).await,
+      (VIEW_SWITCH, Event::Input(value)) => set_view(value != VIEW_LIST),
+      (ART_SWITCH, Event::Input(value)) => set_art(value != ART_SQUARE).await,
+      (ACTIVITY_ART_SWITCH, Event::Input(value)) => set_activity_art(value != ACTIVITY_ICON),
+      (tag, Event::Press) => pressed(tag),
       _ => {},
    }
    // A new game, badge or on/off may need box art. Already-known art costs
@@ -4741,15 +4965,14 @@ async fn handle(tag: u32, event: Event) {
 
 /// A press on one of the menu's numbered buttons: a platform, a prediction,
 /// or a recent game's Load or Remove.
-async fn pressed(tag: u32) {
+fn pressed(tag: u32) {
    if let Some(at) = slot(tag, PLATFORM_BASE, PLATFORMS.len()) {
       set_platform(at);
    } else if let Some(at) = slot(tag, PREDICT_BASE, PREDICTED) {
       let picked = with(|state| state.page.as_ref()?.shown.get(at).cloned()).flatten();
       if let Some(game) = picked {
          choose(&game, "From search");
-         fetch_portraits().await;
-         refresh_page();
+         fetch_posters_later();
       }
    } else {
       for (base, detail) in [
