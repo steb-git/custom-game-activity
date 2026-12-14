@@ -32,12 +32,14 @@ use crate::{
       shrink,
    },
    layout::{
+      BANNER_H,
+      BANNER_W,
       CARD_ART,
       DETAILS_HEADING_PX,
       DETAILS_ICON,
+      DETAILS_ICON_PANE,
+      DETAILS_INFO_PANE,
       DETAILS_LINES,
-      DETAILS_POSTER_H,
-      DETAILS_POSTER_W,
       DETAILS_TEXT_PX,
       FACT_PX,
       GREEN,
@@ -55,6 +57,9 @@ use crate::{
       SCREENSHOT_H,
       SCREENSHOT_W,
       SCREENSHOTS,
+      SHOTS_PANE,
+      SOURCE_BADGE_PX,
+      STAT_PANES,
       STATUS_LABEL_W,
       STATUS_PANE,
       STATUS_X,
@@ -62,6 +67,7 @@ use crate::{
       TILE_W,
       TOP_FRAME_TALL,
       YELLOW,
+      pill_px,
       result_name,
       result_rows,
       tile_lines,
@@ -83,12 +89,16 @@ use crate::{
       OPEN_KEY,
       Page,
       State,
+      Stats,
       VIEW_GRID,
       VIEW_LIST,
       with,
    },
    stores::BoxArt,
-   strings::elapsed,
+   strings::{
+      elapsed,
+      shown_time,
+   },
    sunbird::plugin::{
       host::{
          defer,
@@ -182,6 +192,9 @@ pub const ACTIVITY_ART_SWITCH: u32 = 14;
 pub const DETAILS_BACK: u32 = 15;
 pub const DETAILS_LOAD: u32 = 16;
 pub const DETAILS_REMOVE: u32 = 17;
+/// Its store page buttons.
+pub const DETAILS_STEAM: u32 = 18;
+pub const DETAILS_XBOX: u32 = 19;
 /// One per entry of [`PLATFORMS`].
 pub const PLATFORM_BASE: u32 = 20;
 /// One per prediction under the search box.
@@ -206,7 +219,9 @@ pub const STATIC: u32 = 1000;
 
 // The numbered ranges above must not run into each other.
 const _: () = assert!(
-   PLATFORM_BASE as usize + PLATFORMS.len() <= PREDICT_BASE as usize
+   DETAILS_BACK < DETAILS_XBOX
+      && DETAILS_XBOX < PLATFORM_BASE
+      && PLATFORM_BASE as usize + PLATFORMS.len() <= PREDICT_BASE as usize
       && PREDICT_BASE as usize + PREDICTED <= RECENT_BASE as usize
       && RECENT_BASE as usize + RECENTS <= PLAYED_BASE as usize
       && PLAYED_BASE as usize + RECENTS <= (RECENT_BASE + REMOVE_OFFSET) as usize
@@ -1237,28 +1252,28 @@ pub enum DetailsState<'a> {
    Ready(&'a Details),
 }
 
-/// A row whose items line up along its top, so the poster and the text
-/// beside it start level.
-fn top_row(gap: Space) -> Result<Node, String> {
-   node(
-      STATIC,
-      &Component::Row(Stack {
-         gap,
-         align: Align::Start,
-         wrap: false,
-      }),
-   )
-}
+/// A store's colour, for its badge on the details view.
+const STEAM_BLUE: u32 = 0x1A_9F_FF;
+const XBOX_GREEN: u32 = 0x10_7C_10;
 
-/// A game's developer, publisher, release date and genres, those it has:
-/// labels in one column and values in the next, each one line, so they stay
-/// level. `None` when it has none of them.
-fn facts_grid(details: &Details) -> Result<Option<Node>, String> {
+/// About how tall the details view's lines are, in pixels, for sizing the
+/// frame around them: a heading line, a body line, a badge row, and the gap
+/// between items.
+const HEADING_LINE_PX: u32 = 24;
+const BODY_LINE_PX: u32 = 20;
+const BADGE_ROW_PX: u32 = 22;
+const ITEM_GAP_PX: u32 = 8;
+/// The padding above and below a frame's content.
+const FRAME_PAD_PX: u32 = 8;
+
+/// A game's developer, publisher and release date, those it has: labels in
+/// one column and values in the next, each one line, so they stay level.
+/// `None` when it has none of them.
+fn facts_grid(details: &Details) -> Result<Option<(Node, u32)>, String> {
    let facts = [
       ("DEVELOPER", &details.developer),
       ("PUBLISHER", &details.publisher),
       ("RELEASED", &details.released),
-      ("GENRES", &details.genres),
    ];
    let facts = facts
       .iter()
@@ -1270,109 +1285,253 @@ fn facts_grid(details: &Details) -> Result<Option<Node>, String> {
    let grid = row(Space::Md)?;
    let labels = aligned_column(Space::Xs, Align::Start)?;
    let values = aligned_column(Space::Xs, Align::Start)?;
-   for (label, value) in facts {
+   for (label, value) in &facts {
       labels.insert(&colored(label, TextStyle::Body, Some(GREY))?, None);
       values.insert(&text(&wrap(value, FACT_PX, 1), TextStyle::Body)?, None);
    }
    grid.insert(&labels, None);
    grid.insert(&values, None);
-   Ok(Some(grid))
+   let rows = u32::try_from(facts.len()).unwrap_or(3);
+   Ok(Some((grid, rows * BODY_LINE_PX)))
 }
 
-/// A game's details, in place of the menu's sections: Back, then its art
-/// beside its name, facts, description and Load and Remove, then its
-/// screenshots.
-fn details_view(
-   game: &Game,
-   art: Option<&(String, bool)>,
-   details: &DetailsState<'_>,
-) -> Result<Node, String> {
-   let view = column(Space::Lg)?;
-   view.insert(
-      &unstretched(&node(
-         DETAILS_BACK,
-         &button_component("Back", None, ButtonStyle::Secondary, false),
-      )?)?,
-      None,
-   );
-
-   let main = top_row(Space::Lg)?;
-   match art {
-      Some((url, true)) => {
-         main.insert(
-            &picture(url.clone(), DETAILS_POSTER_W, DETAILS_POSTER_H)?,
-            None,
-         );
-      },
-      Some((url, false)) => main.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None),
-      None => {},
+/// A game's genres as grey pills, a few at most.
+fn genre_pills(genres: &str) -> Result<Option<Node>, String> {
+   let names = genres
+      .split(',')
+      .map(str::trim)
+      .filter(|name| !name.is_empty())
+      .take(5)
+      .collect::<Vec<_>>();
+   if names.is_empty() {
+      return Ok(None);
    }
+   // As many as fit the info pane's width on one row (Sunbird rows don't
+   // wrap).
+   let pills = row(Space::Xs)?;
+   let mut used = 0;
+   for name in names {
+      let label = name.to_uppercase();
+      let px = pill_px(&label) + 4;
+      if used + px > DETAILS_TEXT_PX {
+         break;
+      }
+      used += px;
+      pills.insert(&badge(&label, PREVIEW_PILL)?, None);
+   }
+   Ok((used > 0).then_some(pills))
+}
+
+/// The details view's info pane: the name and where the details came from,
+/// the genres, the facts, the description and the ID, with about how tall
+/// it all is (px).
+fn details_info(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), String> {
    let info = aligned_column(Space::Sm, Align::Start)?;
-   info.insert(
-      &text(
-         &wrap(game.display_name(), DETAILS_HEADING_PX, 2),
-         TextStyle::Heading,
-      )?,
-      None,
-   );
+   info.insert(&spacer(0, FRAME_PAD_PX - ITEM_GAP_PX / 2)?, None);
+   // Narrower when the STEAM or XBOX badge goes beside it.
+   let badged = matches!(details, DetailsState::Ready(details) if !details.source.is_empty());
+   let room = if badged {
+      DETAILS_HEADING_PX - SOURCE_BADGE_PX
+   } else {
+      DETAILS_HEADING_PX
+   };
+   let name = wrap(game.display_name(), room, 2);
+   let mut tall =
+      FRAME_PAD_PX * 2 + HEADING_LINE_PX * u32::try_from(name.lines().count()).unwrap_or(2);
+   let title = row(Space::Sm)?;
+   title.insert(&text(&name, TextStyle::Heading)?, None);
+   if let DetailsState::Ready(details) = details {
+      match details.source {
+         "Steam" => title.insert(&badge("STEAM", STEAM_BLUE)?, None),
+         "Xbox Store" => title.insert(&badge("XBOX", XBOX_GREEN)?, None),
+         _ => {},
+      }
+   }
+   info.insert(&title, None);
+   let mut add = |node: &Node, px: u32| {
+      info.insert(node, None);
+      tall += ITEM_GAP_PX + px;
+   };
    match details {
-      DetailsState::Loading => info.insert(&text("Loading details…", TextStyle::Muted)?, None),
+      DetailsState::Loading => add(&text("Loading details…", TextStyle::Muted)?, BODY_LINE_PX),
       DetailsState::Failed => {
-         info.insert(
+         add(
             &text(
                "Couldn't load the details. Go back and try again in a moment.",
                TextStyle::Muted,
             )?,
-            None,
+            BODY_LINE_PX,
          );
       },
       DetailsState::Ready(details) => {
-         if let Some(grid) = facts_grid(details)? {
-            info.insert(&grid, None);
+         if let Some(pills) = genre_pills(&details.genres)? {
+            add(&pills, BADGE_ROW_PX);
+         }
+         if let Some((grid, px)) = facts_grid(details)? {
+            add(&grid, px);
          }
          let description = if details.description.is_empty() {
             "Discord and the stores have no description for this game.".to_owned()
          } else {
             wrap(&details.description, DETAILS_TEXT_PX, DETAILS_LINES)
          };
-         info.insert(&text(&description, TextStyle::Body)?, None);
-         let from = if details.source.is_empty() {
-            format!("ID {}", game.id)
-         } else {
-            format!("From {} · ID {}", details.source, game.id)
-         };
-         info.insert(&text(&from, TextStyle::Muted)?, None);
+         let lines = u32::try_from(description.lines().count()).unwrap_or(1);
+         add(&text(&description, TextStyle::Body)?, lines * BODY_LINE_PX);
       },
    }
+   add(
+      &text(&format!("ID {}", game.id), TextStyle::Muted)?,
+      BODY_LINE_PX,
+   );
+   Ok((info, tall))
+}
+
+/// The frame's height in pieces for content about `px` tall.
+const fn frame_tall(px: u32) -> u32 {
+   let pieces = px.div_ceil(PIECE_PX);
+   if pieces < 2 { 2 } else { pieces }
+}
+
+/// A frame title: a heading on the page margin, like the top frame's.
+fn frame_title(label: &str) -> Result<Node, String> {
+   unstretched(&text(label, TextStyle::Heading)?)
+}
+
+/// A button of the details view.
+fn details_button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, String> {
+   node(tag, &button_component(label, None, style, false))
+}
+
+/// The stats of a game, in three panes of one frame: how often it was
+/// played, picked, and how long it showed.
+fn stats_frame(stats: Stats) -> Result<Node, String> {
+   let tiles = [
+      (stats.played.to_string(), "Times played"),
+      (stats.set.to_string(), "Times set as your game"),
+      (shown_time(stats.shown_ms), "Shown as your status"),
+   ];
+   let mut panes = Vec::with_capacity(tiles.len());
+   for ((value, label), wide) in tiles.iter().zip(STAT_PANES) {
+      let tile = column(Space::Xs)?;
+      tile.insert(&spacer(0, FRAME_PAD_PX / 2)?, None);
+      tile.insert(&text(value, TextStyle::Heading)?, None);
+      tile.insert(&text(label, TextStyle::Muted)?, None);
+      // The first pane starts on the frame's flush left side, like the top
+      // frame's.
+      let pad = if panes.is_empty() {
+         LIVE_X - PIECE_PX
+      } else {
+         STATUS_X
+      };
+      panes.push((pane(&tile, pad)?, wide));
+   }
+   framed_split(
+      &panes,
+      frame_tall(FRAME_PAD_PX + HEADING_LINE_PX + BODY_LINE_PX + FRAME_PAD_PX),
+      Paint::Faint,
+   )
+}
+
+/// A game's details, in place of the menu's sections, laid out like a store
+/// page: Back, its banner, its icon beside its name, genres, facts and
+/// description in a frame, its buttons (Load, Remove and its store pages),
+/// its stats, and its screenshots.
+fn details_view(
+   game: &Game,
+   icon: Option<String>,
+   stats: Stats,
+   details: &DetailsState<'_>,
+) -> Result<Node, String> {
+   let view = column(Space::Lg)?;
+   view.insert(
+      &unstretched(&details_button(
+         DETAILS_BACK,
+         "Back",
+         ButtonStyle::Secondary,
+      )?)?,
+      None,
+   );
+   let ready = match details {
+      DetailsState::Ready(details) => Some(*details),
+      _ => None,
+   };
+   if let Some(details) = ready.filter(|details| !details.banner.is_empty()) {
+      view.insert(
+         &unstretched(&picture(details.banner.clone(), BANNER_W, BANNER_H)?)?,
+         None,
+      );
+   }
+
+   // The icon beside the info, in one frame like the top one.
+   let (info, info_px) = details_info(game, details)?;
+   let art = aligned_column(Space::None, Align::Start)?;
+   art.insert(&spacer(0, FRAME_PAD_PX)?, None);
+   if let Some(url) = icon {
+      art.insert(&picture(url, DETAILS_ICON, DETAILS_ICON)?, None);
+   }
+   let tall = frame_tall(info_px.max(DETAILS_ICON + FRAME_PAD_PX * 2));
+   view.insert(
+      &framed_split(
+         &[
+            (
+               pane(&art, (DETAILS_ICON_PANE * PIECE_PX - DETAILS_ICON) / 2)?,
+               DETAILS_ICON_PANE,
+            ),
+            (pane(&info, STATUS_X)?, DETAILS_INFO_PANE),
+         ],
+         tall,
+         Paint::Faint,
+      )?,
+      None,
+   );
+
    let buttons = row(Space::Xs)?;
    buttons.insert(
-      &node(
-         DETAILS_LOAD,
-         &button_component("Load", None, ButtonStyle::Primary, false),
-      )?,
+      &details_button(DETAILS_LOAD, "Load", ButtonStyle::Primary)?,
       None,
    );
    buttons.insert(
-      &node(
-         DETAILS_REMOVE,
-         &button_component("Remove", None, ButtonStyle::Secondary, false),
-      )?,
+      &details_button(DETAILS_REMOVE, "Remove", ButtonStyle::Secondary)?,
       None,
    );
-   info.insert(&buttons, None);
-   main.insert(&info, None);
-   view.insert(&unstretched(&main)?, None);
+   if let Some(details) = ready {
+      if !details.steam_id.is_empty() {
+         buttons.insert(&spacer(12, 0)?, None);
+         buttons.insert(
+            &details_button(DETAILS_STEAM, "Steam Store Page", ButtonStyle::Secondary)?,
+            None,
+         );
+      }
+      if !details.xbox_id.is_empty() {
+         buttons.insert(&spacer(12, 0)?, None);
+         buttons.insert(
+            &details_button(DETAILS_XBOX, "Xbox Store Page", ButtonStyle::Secondary)?,
+            None,
+         );
+      }
+   }
+   view.insert(&unstretched(&buttons)?, None);
 
-   if let DetailsState::Ready(details) = details
-      && !details.screenshots.is_empty()
-   {
-      let shots = section("SCREENSHOTS")?;
-      let strip = row(Space::Sm)?;
+   view.insert(&frame_title("Your Stats")?, None);
+   view.insert(&stats_frame(stats)?, None);
+
+   if let Some(details) = ready.filter(|details| !details.screenshots.is_empty()) {
+      view.insert(&frame_title("Screenshots")?, None);
+      let strip = row(Space::Md)?;
       for url in details.screenshots.iter().take(SCREENSHOTS) {
          strip.insert(&picture(url.clone(), SCREENSHOT_W, SCREENSHOT_H)?, None);
       }
-      shots.insert(&unstretched(&strip)?, None);
-      view.insert(&shots, None);
+      let padded = column(Space::None)?;
+      padded.insert(&spacer(0, FRAME_PAD_PX)?, None);
+      padded.insert(&unstretched(&strip)?, None);
+      view.insert(
+         &framed_split(
+            &[(pane(&padded, LIVE_X - PIECE_PX)?, SHOTS_PANE)],
+            frame_tall(SCREENSHOT_H + FRAME_PAD_PX * 2),
+            Paint::Faint,
+         )?,
+         None,
+      );
    }
    Ok(view)
 }
@@ -1384,7 +1543,6 @@ pub fn show_details() {
       let Some((_, game)) = state.page.as_ref().and_then(|page| page.viewing.clone()) else {
          return;
       };
-      let art = state.poster(&game);
       let page = state.page.as_ref();
       let failed = page.is_some_and(|page| page.details_failed);
       let partial = page.and_then(|page| page.partial.as_ref());
@@ -1393,7 +1551,8 @@ pub fn show_details() {
          None if failed => DetailsState::Failed,
          None => DetailsState::Loading,
       };
-      let view = match details_view(&game, art.as_ref(), &details) {
+      let stats = state.stats.get(&game.id).copied().unwrap_or_default();
+      let view = match details_view(&game, game.icon_url(), stats, &details) {
          Ok(view) => view,
          Err(err) => {
             write(Level::Warn, &format!("details: {err}"));
@@ -1409,7 +1568,6 @@ pub fn show_details() {
       swap_child(&page.root, &mut page.details, view);
    });
 }
-
 /// Puts the menu's sections back in place of the details view.
 pub fn close_details() {
    with(|state| {

@@ -58,6 +58,11 @@ pub const ENABLED_KEY: &str = "enabled";
 /// a pick made with them carries over.
 pub const SEARCHED_KEY: &str = "searchedGame";
 pub const MANUAL_KEY: &str = "manualId";
+/// Each game's [`Stats`]: `{id: {played, set, shownMs}}`.
+pub const STATS_KEY: &str = "gameStats";
+/// How often the time the custom game shows is counted and saved (ms), so
+/// closing Discord loses less than this of it.
+pub const COUNT_EVERY_MS: u32 = 60_000;
 pub const PLATFORM_KEY: &str = "platform";
 pub const TITLE_KEY: &str = "title";
 pub const REAL_FIRST_KEY: &str = "realGamesFirst";
@@ -282,6 +287,19 @@ pub struct State {
    /// Each game's details, by game ID, once looked up (failures aren't
    /// kept, so they're asked again).
    pub details:           BTreeMap<String, Details>,
+   /// Each game's [`Stats`], by game ID, saved under [`STATS_KEY`].
+   pub stats:             BTreeMap<String, Stats>,
+   /// The real games in the last presence update, so a game still playing
+   /// isn't counted again on the next one.
+   pub detected:          BTreeSet<String>,
+   /// Whether `detected` holds a presence update's games yet: the first
+   /// after start only notes the games already running, so a restart
+   /// doesn't count them again.
+   pub detected_seeded:   bool,
+   /// The game friends see as the custom game right now, if any, and when
+   /// its showing time was last counted (ms).
+   pub showing:           Option<String>,
+   pub stats_tick:        u64,
    pub page:              Option<Page>,
    pub pages:             u64,
    pub _send_hook:        Option<SendHook>,
@@ -453,6 +471,60 @@ impl State {
       self.small_posters.get(&url).cloned().unwrap_or(url)
    }
 
+   /// Adds the time since it was last counted to the game showing, if any.
+   pub fn count_shown(&mut self) {
+      let at = now();
+      let gap = at.saturating_sub(self.stats_tick);
+      // A longer gap is the computer asleep or its clock moved: Discord
+      // wasn't connected for most of it, so it isn't counted.
+      if let Some(id) = &self.showing
+         && gap <= 2 * u64::from(COUNT_EVERY_MS)
+      {
+         let stats = self.stats.entry(id.clone()).or_default();
+         stats.shown_ms = stats.shown_ms.saturating_add(gap);
+      }
+      self.stats_tick = at;
+   }
+
+   /// Notes that friends now see game `id` as the custom game (`None`:
+   /// none), counting the time the last one showed.
+   pub fn set_showing(&mut self, id: Option<String>) {
+      if self.showing != id {
+         self.count_shown();
+         self.showing = id;
+         save_stats(&self.stats);
+      }
+   }
+
+   /// Counts game `id` being picked as the custom game.
+   pub fn count_set(&mut self, id: &str) {
+      if valid_id(id) {
+         let stats = self.stats.entry(id.to_owned()).or_default();
+         stats.set = stats.set.saturating_add(1);
+         save_stats(&self.stats);
+      }
+   }
+
+   /// Counts the real games in `detected` (a presence update's) that
+   /// weren't in the last one as played once more.
+   pub fn count_played(&mut self, detected: BTreeSet<String>) {
+      if !self.detected_seeded {
+         self.detected_seeded = true;
+         self.detected = detected;
+         return;
+      }
+      let mut counted = false;
+      for id in detected.difference(&self.detected) {
+         let stats = self.stats.entry(id.clone()).or_default();
+         stats.played = stats.played.saturating_add(1);
+         counted = true;
+      }
+      self.detected = detected;
+      if counted {
+         save_stats(&self.stats);
+      }
+   }
+
    /// The art for `game` and whether it's a portrait: with posters on, the
    /// Xbox Store's poster, else Steam's; else Discord's square icon.
    pub fn poster(&self, game: &Game) -> Option<(String, bool)> {
@@ -513,6 +585,51 @@ pub fn load_small_posters() -> BTreeMap<String, String> {
          .filter_map(|(url, small)| Some((url, small.text()?)))
          .collect()
    })
+}
+
+/// How often a game was played for real (each time Discord detected it
+/// starting), picked as the custom game, and how long friends saw it as
+/// one (ms). Counted from the version that added them.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Stats {
+   pub played:   u32,
+   pub set:      u32,
+   pub shown_ms: u64,
+}
+
+pub fn load_stats() -> BTreeMap<String, Stats> {
+   read(STATS_KEY).map_or_default(|map| {
+      map.entries()
+         .into_iter()
+         .filter(|(id, _)| valid_id(id))
+         .map(|(id, value)| {
+            let number = |key: &str| value.get(key).and_then(|n| n.unsigned()).unwrap_or(0);
+            let count = |key: &str| u32::try_from(number(key)).unwrap_or(u32::MAX);
+            (id, Stats {
+               played:   count("played"),
+               set:      count("set"),
+               shown_ms: number("shownMs"),
+            })
+         })
+         .collect()
+   })
+}
+
+pub fn save_stats(stats: &BTreeMap<String, Stats>) {
+   let entries = stats
+      .iter()
+      .map(|(id, s)| {
+         format!(
+            r#"{}:{{"played":{},"set":{},"shownMs":{}}}"#,
+            quote(id),
+            s.played,
+            s.set,
+            s.shown_ms
+         )
+      })
+      .collect::<Vec<_>>()
+      .join(",");
+   save(STATS_KEY, &format!("{{{entries}}}"));
 }
 
 /// Saves the resized copies of Steam's posters.

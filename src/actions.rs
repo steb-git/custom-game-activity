@@ -25,6 +25,8 @@ use crate::{
       DETAILS_BACK,
       DETAILS_LOAD,
       DETAILS_REMOVE,
+      DETAILS_STEAM,
+      DETAILS_XBOX,
       ENABLED,
       MANUAL_BUTTON,
       MANUAL_INPUT,
@@ -92,6 +94,7 @@ use crate::{
    },
    strings::{
       clip_name,
+      safe,
       valid_id,
    },
    sunbird::plugin::{
@@ -108,6 +111,7 @@ use crate::{
          Component,
          Text,
          TextStyle,
+         open_url,
          toast,
       },
    },
@@ -242,6 +246,9 @@ fn predict() {
 /// Makes `game` the shown game, remembers it, and says so.
 fn choose(game: &Game, detail: &str) {
    let settings = with(|state| {
+      if state.config.active_id() != Some(game.id.as_str()) {
+         state.count_set(&game.id);
+      }
       state.config.searched = game.stored();
       state.looked_up = game.clone();
       if remember(&mut state.recent, game) {
@@ -377,6 +384,9 @@ async fn use_manual() {
       return;
    }
    with(|state| {
+      if state.config.active_id() != Some(raw.as_str()) {
+         state.count_set(&raw);
+      }
       state.config.manual.clone_from(&raw);
       state.config.searched = Game::default();
    });
@@ -660,18 +670,7 @@ pub async fn handle(tag: u32, event: Event) {
          view_details(tag).await;
          false
       },
-      (DETAILS_BACK, Event::Press) => {
-         close_details();
-         false
-      },
-      (DETAILS_LOAD, Event::Press) => {
-         load_viewed();
-         true
-      },
-      (DETAILS_REMOVE, Event::Press) => {
-         remove_viewed();
-         true
-      },
+      (DETAILS_BACK..=DETAILS_XBOX, Event::Press) => details_pressed(tag),
       (tag, Event::Press) => {
          pressed(tag);
          true
@@ -764,6 +763,53 @@ fn viewed() -> Option<(u32, Option<usize>, Game)> {
       Some((base, at, game))
    })
    .flatten()
+}
+
+/// A press on one of the details view's buttons; whether it may have
+/// changed what friends see (Load and Remove may).
+fn details_pressed(tag: u32) -> bool {
+   match tag {
+      DETAILS_LOAD => {
+         load_viewed();
+         true
+      },
+      DETAILS_REMOVE => {
+         remove_viewed();
+         true
+      },
+      DETAILS_STEAM | DETAILS_XBOX => {
+         open_store_page(tag == DETAILS_STEAM);
+         false
+      },
+      _ => {
+         close_details();
+         false
+      },
+   }
+}
+
+/// Opens the shown game's Steam (`steam`) or Xbox Store page in the browser.
+fn open_store_page(steam: bool) {
+   let url = with(|state| {
+      let page = state.page.as_ref()?;
+      let (_, game) = page.viewing.as_ref()?;
+      let details = state.details.get(&game.id).or(page.partial.as_ref())?;
+      if steam {
+         let id = &details.steam_id;
+         (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| format!("https://store.steampowered.com/app/{id}/"))
+      } else {
+         let id = &details.xbox_id;
+         safe(id).then(|| format!("https://www.xbox.com/games/store/_/{id}"))
+      }
+   })
+   .flatten();
+   if let Some(url) = url
+      && let Err(err) = open_url(&url)
+   {
+      write(Level::Warn, &format!("open {url}: {err:?}"));
+      toast("Couldn't open the store page.");
+   }
 }
 
 /// The details view's Load: picks its game and goes back to the menu.

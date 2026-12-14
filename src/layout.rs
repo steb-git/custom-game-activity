@@ -250,21 +250,50 @@ pub fn tile_lines(name: &str) -> (String, String) {
    (first, second)
 }
 
-/// How wide the details view's text runs, in pixels: the menu (about 910px)
-/// less the poster beside it and a little room.
-pub const DETAILS_TEXT_PX: u32 = 640;
+/// The details view's frames, in pieces, each the same 46 wide as the top
+/// frame (so they line up with the menu's margins): two corners, a divider
+/// between panes, and the panes. The icon's pane and the info's beside it;
+/// the stats' three panes; the screenshots' one.
+pub const DETAILS_ICON_PANE: u32 = 8;
+pub const DETAILS_INFO_PANE: u32 = LIVE_PANE + STATUS_PANE - DETAILS_ICON_PANE;
+pub const STAT_PANES: [u32; 3] = [14, 14, 14];
+pub const SHOTS_PANE: u32 = LIVE_PANE + STATUS_PANE + 1;
+/// The top frame's width in pieces, which those match.
+const FRAME_PIECES: u32 = LIVE_PANE + STATUS_PANE + 3;
+const _: () = assert!(
+   DETAILS_ICON_PANE + DETAILS_INFO_PANE + 3 == FRAME_PIECES
+      && STAT_PANES[0] + STAT_PANES[1] + STAT_PANES[2] + 4 == FRAME_PIECES
+      && SHOTS_PANE + 2 == FRAME_PIECES
+);
+/// The banner across the top, the menu's width at Steam's library banner's
+/// shape (1920x620).
+pub const BANNER_W: u32 = 910;
+pub const BANNER_H: u32 = 294;
+/// How wide the details view's text runs, in pixels: the info pane less its
+/// padding and a little room.
+pub const DETAILS_TEXT_PX: u32 = DETAILS_INFO_PANE * PIECE_PX - STATUS_X - 24;
 /// The same room for the game's name, drawn as a heading (17px against body
 /// text's 13.5px, so each letter is wider than `width_px` reckons).
 pub const DETAILS_HEADING_PX: u32 = DETAILS_TEXT_PX * 27 / 34;
 /// How wide a fact's value (developer, genres, ...) may run beside its
 /// label, in pixels.
-pub const FACT_PX: u32 = 520;
+pub const FACT_PX: u32 = DETAILS_TEXT_PX - 110;
+/// The room the STEAM or XBOX badge and its gap take beside the game's name,
+/// in the heading's reckoning (see [`DETAILS_HEADING_PX`]).
+pub const SOURCE_BADGE_PX: u32 = 70 * 27 / 34;
+/// About how wide a badge pill with `label` is, in pixels: its uppercase
+/// letters (12px bold) and its padding.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "a small pixel count"
+)]
+pub fn pill_px(label: &str) -> u32 {
+   (width_px(label) * 0.95) as u32 + 16
+}
 /// How many lines of a game's description the details view shows.
-pub const DETAILS_LINES: usize = 7;
-/// The details view's poster, twice a recents tile's.
-pub const DETAILS_POSTER_W: u32 = POSTER_W * 2;
-pub const DETAILS_POSTER_H: u32 = POSTER_H * 2;
-/// Its square art, for a game with no poster.
+pub const DETAILS_LINES: usize = 6;
+/// The game's icon in the details view.
 pub const DETAILS_ICON: u32 = 128;
 /// Its screenshots: up to four in a row, 16:9.
 pub const SCREENSHOTS: usize = 4;

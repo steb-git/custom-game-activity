@@ -162,9 +162,33 @@ pub fn short_date(iso: &str) -> String {
    }
 }
 
+/// How long `ms` is, for a game's stats: "0 min" to "59 min", then hours to
+/// one decimal ("1.0 hr", "12.5 hrs").
+pub fn shown_time(ms: u64) -> String {
+   let minutes = ms / 60_000;
+   if minutes < 60 {
+      return format!("{minutes} min");
+   }
+   let tenths = ms / 360_000;
+   let (whole, part) = (tenths / 10, tenths % 10);
+   let unit = if tenths == 10 { "hr" } else { "hrs" };
+   format!("{whole}.{part} {unit}")
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn shown_time_reads_naturally() {
+      assert_eq!(shown_time(0), "0 min");
+      assert_eq!(shown_time(59_999), "0 min");
+      assert_eq!(shown_time(60_000), "1 min");
+      assert_eq!(shown_time(3_599_999), "59 min");
+      assert_eq!(shown_time(3_600_000), "1.0 hr");
+      assert_eq!(shown_time(5_400_000), "1.5 hrs");
+      assert_eq!(shown_time(45_000_000), "12.5 hrs");
+   }
 
    #[test]
    fn plain_text_drops_html() {

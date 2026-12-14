@@ -1,15 +1,20 @@
 //! The presence updates the client sends, with the chosen game put in.
 
-use std::fmt::Write as _;
+use std::{
+   collections::BTreeSet,
+   fmt::Write as _,
+};
 
 use crate::{
    game::Game,
    state::{
+      COUNT_EVERY_MS,
       PLAYED_KEY,
       Started,
       field,
       remember,
       save_games,
+      save_stats,
       with,
    },
    strings::{
@@ -18,7 +23,10 @@ use crate::{
       valid_id,
    },
    sunbird::plugin::{
-      host::now,
+      host::{
+         now,
+         sleep,
+      },
       json::Value,
    },
 };
@@ -31,11 +39,33 @@ fn is_game(item: &Value) -> bool {
    item.get("type").and_then(|t| t.integer()) == Some(0)
 }
 
+/// Counts the time the custom game shows, for its stats, every
+/// [`COUNT_EVERY_MS`] for as long as the plugin runs.
+pub async fn keep_counting() {
+   loop {
+      sleep(COUNT_EVERY_MS).await;
+      with(|state| {
+         if state.showing.is_some() {
+            state.count_shown();
+            save_stats(&state.stats);
+         }
+      });
+   }
+}
+
 /// Notes the real games Discord detected in the presence update `payload`,
-/// for the menu's "Games you played".
+/// for the menu's "Games you played" and their stats.
 pub fn note_played(payload: &Value) {
    let current = payload.get("activities").map_or_default(|a| a.items());
    with(|state| {
+      state.count_played(
+         current
+            .iter()
+            .filter(|item| is_game(item))
+            .map(|item| field(item, "application_id"))
+            .filter(|id| valid_id(id))
+            .collect::<BTreeSet<_>>(),
+      );
       let active = state.config.active_id().map(str::to_owned);
       for item in current.iter().filter(|item| is_game(item)) {
          let played = Game {

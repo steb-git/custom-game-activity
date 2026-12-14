@@ -64,6 +64,7 @@ use crate::{
       retry_account_button,
    },
    presence::{
+      keep_counting,
       keep_status,
       note_played,
       rewrite_payload,
@@ -84,6 +85,7 @@ use crate::{
       VIEW_LIST,
       load_games,
       load_small_posters,
+      load_stats,
       read_text,
       with,
    },
@@ -148,6 +150,8 @@ const DEFER_POSTERS: u32 = 3;
 const DEFER_ACCOUNT: u32 = 4;
 /// The recents' Steam posters, shrunk through Discord after they're found.
 const DEFER_SHRINK: u32 = 5;
+/// Counting how long the custom game shows, for its stats.
+const DEFER_STATS: u32 = 6;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -198,6 +202,11 @@ impl Plugin for CustomGameActivity {
          grid: read_text(VIEW_KEY).as_deref() != Some(VIEW_LIST),
          posters: read_text(ART_KEY).as_deref() != Some(ART_SQUARE),
          details: BTreeMap::new(),
+         stats: load_stats(),
+         detected: BTreeSet::new(),
+         detected_seeded: false,
+         showing: None,
+         stats_tick: 0,
          page: None,
          pages: 0,
          _send_hook: Some(hook),
@@ -220,6 +229,7 @@ impl Plugin for CustomGameActivity {
       // Anything that needs the network waits for after start, so a slow
       // one doesn't hold it up.
       defer(DEFER_START, 0);
+      defer(DEFER_STATS, 0);
       if with(|state| state.account.is_none()).unwrap_or(false) {
          retry_account_button();
       }
@@ -237,6 +247,7 @@ impl Plugin for CustomGameActivity {
          },
          DEFER_ACCOUNT => keep_account_button().await,
          DEFER_SHRINK => shrink_posters().await,
+         DEFER_STATS => keep_counting().await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }
@@ -283,7 +294,20 @@ impl Plugin for CustomGameActivity {
       if let (Some(hold), Some(payload)) = (hold, &payload) {
          out = keep_status(payload, &hold).or(out);
       }
+      // What friends now see, for the stats: the custom game when the update
+      // going out has it, unless the status is invisible (which hides it).
+      let visible = payload
+         .as_ref()
+         .and_then(|payload| payload.get("status"))
+         .and_then(|status| status.text())
+         .as_deref()
+         != Some("invisible");
+      let rewritten = out.is_some();
       with(|state| {
+         let showing = (rewritten && visible)
+            .then(|| state.config.active_id().map(str::to_owned))
+            .flatten();
+         state.set_showing(showing);
          state.sent = out.clone().unwrap_or_else(|| d.clone());
          state.client_d = d;
       });

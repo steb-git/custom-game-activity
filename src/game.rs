@@ -74,6 +74,12 @@ pub struct Details {
    pub genres:      String,
    /// Up to [`crate::layout::SCREENSHOTS`] screenshot addresses.
    pub screenshots: Vec<String>,
+   /// A wide banner in the view's shape (about 3.1:1), or empty.
+   pub banner:      String,
+   /// The game's Steam app and Xbox Store product, for their store pages,
+   /// or empty.
+   pub steam_id:    String,
+   pub xbox_id:     String,
    /// Where the store details came from ("Steam", "Xbox Store"), or empty.
    pub source:      &'static str,
 }

@@ -140,14 +140,18 @@ const STEAM_TRIES: usize = 3;
 
 /// What's known about `game` for the details view: Steam's store details
 /// when it's on Steam, else the Xbox Store's, and Discord's own description
-/// when neither has one, and whether every lookup answered (else it's worth
-/// asking again later). `Err` only when nothing came back at all.
+/// when neither has one; its Steam app and Xbox product, for their store
+/// pages; and whether every lookup answered (else it's worth asking again
+/// later). `Err` only when nothing came back at all.
 pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
    let mut errors = Vec::new();
    let mut details = None;
    for id in steam_candidates(game) {
       match steam_details(&id).await {
-         Ok(Some(found)) => {
+         Ok(Some((found, banner_error))) => {
+            if let Some(err) = banner_error {
+               errors.push(format!("Steam banner: {err}"));
+            }
             details = Some(found);
             break;
          },
@@ -155,13 +159,46 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
          Err(err) => errors.push(format!("Steam: {err}")),
       }
    }
-   if details.is_none() && !game.xbox.is_empty() {
-      match xbox_details(game).await {
-         Ok(found) => details = found,
+   // Whether the Xbox Store is needed for more than its store page button:
+   // its details, or its banner. Only then does a failure there make the
+   // lookup worth repeating.
+   let needed = details.as_ref().is_none_or(|found| found.banner.is_empty());
+   let xbox = if game.xbox.is_empty() {
+      None
+   } else {
+      match pick_xbox(game).await {
+         Ok(id) => id,
+         Err(err) if needed => {
+            errors.push(format!("Xbox: {err}"));
+            None
+         },
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!("Xbox store page for {}: {err}", game.id),
+            );
+            None
+         },
+      }
+   };
+   // The Xbox Store's details when Steam has none, or just its banner when
+   // Steam has no banner.
+   if let Some(id) = &xbox
+      && details.as_ref().is_none_or(|found| found.banner.is_empty())
+   {
+      match xbox_details(id).await {
+         Ok(Some(found)) => {
+            match &mut details {
+               Some(steam) => steam.banner = found.banner,
+               None => details = Some(found),
+            }
+         },
+         Ok(None) => {},
          Err(err) => errors.push(format!("Xbox: {err}")),
       }
    }
    let mut details = details.unwrap_or_default();
+   details.xbox_id = xbox.unwrap_or_default();
    if details.description.is_empty() && valid_id(&game.id) {
       match get_json(format!("{PUBLIC_API}/applications/{}/rpc", game.id)).await {
          // Plain text the developer typed, not HTML: only its spacing is
@@ -215,8 +252,9 @@ fn steam_candidates(game: &Game) -> Vec<String> {
    ids
 }
 
-/// Steam's details for app `id`, if it's a game Steam lists.
-async fn steam_details(id: &str) -> Result<Option<Details>, String> {
+/// Steam's details for app `id`, if it's a game Steam lists, and why its
+/// banner couldn't be looked up, if it couldn't (the details still stand).
+async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, String> {
    let data = get_json(format!("{STEAM_DETAILS}?appids={id}&l=english&cc=US")).await?;
    let Some(app) = data.get(id) else {
       return Ok(None);
@@ -256,19 +294,50 @@ async fn steam_details(id: &str) -> Result<Option<Details>, String> {
    let released = info
       .get("release_date")
       .map_or_default(|date| field(&date, "date"));
-   Ok(Some(Details {
+   let (banner, banner_error) = match steam_banner(id).await {
+      Ok(banner) => (banner.unwrap_or_default(), None),
+      Err(err) => (String::new(), Some(err)),
+   };
+   let details = Details {
       description: plain_text(&field(&info, "short_description")),
       developer: names("developers"),
       publisher: names("publishers"),
       released: plain_text(&released),
       genres,
       screenshots,
+      banner,
+      steam_id: id.to_owned(),
+      xbox_id: String::new(),
       source: "Steam",
-   }))
+   };
+   Ok(Some((details, banner_error)))
 }
 
-/// The Xbox Store's details for `game`'s product that's the game itself.
-async fn xbox_details(game: &Game) -> Result<Option<Details>, String> {
+/// Steam's wide library banner for app `id` (1920x620), if it has one.
+async fn steam_banner(id: &str) -> Result<Option<String>, String> {
+   let input = format!(r#"{{"ids":[{{"appid":{id}}}],{STEAM_REQUEST}}}"#);
+   let url = format!("{STEAM_ITEMS}?input_json={}", url_encode(&input));
+   let data = get_json(url).await?;
+   let Some(assets) = data
+      .get("response")
+      .and_then(|r| r.get("store_items"))
+      .and_then(|items| items.items().into_iter().next())
+      .and_then(|item| item.get("assets"))
+   else {
+      return Ok(None);
+   };
+   let format = field(&assets, "asset_url_format");
+   let hero = field(&assets, "library_hero");
+   let usable = format.contains("${FILENAME}")
+      && !hero.is_empty()
+      && ![&format, &hero]
+         .iter()
+         .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'));
+   Ok(usable.then(|| format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &hero))))
+}
+
+/// `game`'s Xbox Store product that's the game itself, if one is.
+async fn pick_xbox(game: &Game) -> Result<Option<String>, String> {
    // Its products' titles and kinds, to tell which one is the game.
    fetch_xbox(&game.xbox).await?;
    let picked = with(|state| {
@@ -292,9 +361,11 @@ async fn xbox_details(game: &Game) -> Result<Option<Details>, String> {
          .map(|(id, _)| (*id).clone())
    })
    .flatten();
-   let Some(id) = picked.filter(|id| safe(id)) else {
-      return Ok(None);
-   };
+   Ok(picked.filter(|id| safe(id)))
+}
+
+/// The Xbox Store's details for product `id`.
+async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
    let data = get_json(format!(
       "{XBOX_CATALOG}?bigIds={id}&market=US&languages=en-us"
    ))
@@ -315,17 +386,33 @@ async fn xbox_details(game: &Game) -> Result<Option<Details>, String> {
    if description.is_empty() {
       description = plain_text(&field(&props, "ProductDescription"));
    }
-   let screenshots = props
-      .get("Images")
-      .map_or_default(|images| images.items())
-      .iter()
-      .filter(|image| field(image, "ImagePurpose") == "Screenshot")
-      .map(|image| field(image, "Uri"))
-      .filter(|uri| uri.starts_with("//store-images.s-microsoft.com/") && !uri.contains(['?', '#']))
+   let images = props.get("Images").map_or_default(|images| images.items());
+   let uris = |purpose: &'static str| {
+      images
+         .iter()
+         .filter(move |image| field(image, "ImagePurpose") == purpose)
+         .map(|image| field(image, "Uri"))
+         .filter(|uri| {
+            uri.starts_with("//store-images.s-microsoft.com/") && !uri.contains(['?', '#'])
+         })
+   };
+   // The catalog can list a screenshot more than once.
+   let mut screenshots: Vec<String> = Vec::new();
+   for uri in uris("Screenshot") {
       // Twice the view's 200x113, for sharp HiDPI screens.
-      .map(|uri| format!("https:{uri}?w=400&h=225&q=80"))
-      .take(SCREENSHOTS)
-      .collect();
+      let url = format!("https:{uri}?w=400&h=225&q=80");
+      if !screenshots.contains(&url) {
+         screenshots.push(url);
+      }
+      if screenshots.len() == SCREENSHOTS {
+         break;
+      }
+   }
+   // Cut to the banner's shape by the store's own resizer.
+   let banner = uris("SuperHeroArt")
+      .chain(uris("TitledHeroArt"))
+      .next()
+      .map_or_default(|uri| format!("https:{uri}?w=1200&h=387&mode=crop&q=80"));
    let released = product
       .get("MarketProperties")
       .and_then(|m| m.items().into_iter().next())
@@ -350,6 +437,9 @@ async fn xbox_details(game: &Game) -> Result<Option<Details>, String> {
       released,
       genres,
       screenshots,
+      banner,
+      steam_id: String::new(),
+      xbox_id: id.to_owned(),
       source: "Xbox Store",
    }))
 }
