@@ -84,7 +84,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ### 🕘 **Your recent games, one click away**
 
-<img width="951" height="714" alt="image" src="https://github.com/user-attachments/assets/84caaf34-f784-47cd-abaf-e6f1cde341fd" />
+<img width="937" height="662" alt="image" src="https://github.com/user-attachments/assets/805d4319-8eed-4136-8dba-3bb618168d0f" />
 
   Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it). 
   
@@ -107,7 +107,8 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
   
   Want the other one? Flip **Activity art**, just below the preview and **Show my custom game**, between **Box art** and **Game icon**. Box art works with any badge except None and Desktop. Picking a new badge sets it back to what suits that badge.
 
-<img width="931" height="177" alt="image" src="https://github.com/user-attachments/assets/caf86bd8-ae87-4699-b2ea-bfa7e396abeb" />
+<img width="946" height="177" alt="image" src="https://github.com/user-attachments/assets/b0fb2cf4-0f09-418c-9f6e-a17362dd66f5" />
+
 
 ### ✏️ **Name it whatever you want**
 
