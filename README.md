@@ -103,7 +103,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="446" height="186" alt="image" src="https://github.com/user-attachments/assets/0c8a3418-24d7-4cbc-a5ee-84b36f81b3fb" />
 
-  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick lights up in its colour. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). 
+  Make it look like you're playing on XBOX, PS5, PS4, Meta Quest, Samsung, Desktop, Android, iOS or Embedded, so your profile says something like *"Playing on XBOX"*. Each platform has its own logo, and the one you pick gets a bright outline. With any badge except Desktop, your activity shows the game's store box art, just like a real console activity, instead of Discord's small app icon (for games sold on the Xbox Store). 
   
   Prefer the icon? Flip **Activity art**, just below the preview and **Show my custom game**, from **Box art** to **Game icon**.
 
@@ -146,7 +146,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
    Then make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
-> Sunbird will ask you to allow four permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+> Sunbird will ask you to allow three permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
 
 ### 2. **Pick your game**
    - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
@@ -179,14 +179,13 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ## What it asks for
 
-When you install it, Sunbird lists four permissions. Here's what each one is for:
+When you install it, Sunbird lists three permissions. Here's what each one is for:
 
 | Permission | Why the plugin needs it |
 |---|---|
 | **Gateway send** | Adds your chosen game to the status update Discord sends, and keeps your usual status in it while a change is being shown. This is the heart of the plugin. |
 | **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. |
-| **Discord read** | Reads which status you picked (Online, Idle, Do Not Disturb or Invisible) from your settings (`/users/@me/settings-proto/1`), so the plugin can put it back after showing a change. Nothing else is read. |
-| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
+| **Discord write** | Also lets the plugin read, which it uses only to see which status you picked (Online, Idle, Do Not Disturb or Invisible) in your settings (`/users/@me/settings-proto/1`), so it can put it back after showing a change. Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
 
 ---
 

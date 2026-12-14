@@ -154,7 +154,7 @@ const PRESENCE_HOOK: u32 = 0;
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and \
                  custom titles",
-   version: "2.0.2",
+   version: "2.1.0",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
