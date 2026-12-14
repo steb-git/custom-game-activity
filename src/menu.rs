@@ -265,15 +265,18 @@ pub fn status_lines(state: &State) -> Vec<StatusLine> {
          "Platform",
          platform_name(&config.platform).unwrap_or("None").to_owned(),
       ),
+      // Which kind, not the title itself: a long one would run past the
+      // pane (the card above shows it).
       StatusLine::new(
          Detail::Title,
          icon(PEN),
          "Title",
          if title.is_empty() {
-            "Official name".to_owned()
+            "Official name"
          } else {
-            format!("“{title}”")
-         },
+            "Custom title"
+         }
+         .to_owned(),
       ),
       StatusLine::new(Detail::Art, icon(PICTURE), "Activity Art", art.to_owned()),
       StatusLine::new(

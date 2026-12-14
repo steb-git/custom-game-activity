@@ -78,17 +78,10 @@ pub fn show_preview(game: &Game, detail: &str, platform: &str, title: &str) {
 /// title, the activity's picture and which game wins, as Status Details
 /// words them.
 fn status_summary(state: &State) -> String {
-   let custom = !state.config.title.trim().is_empty();
    status_lines(state)
       .into_iter()
       .filter(|line| matches!(line.detail, Detail::Title | Detail::Art | Detail::Priority))
-      .map(|line| {
-         if line.detail == Detail::Title && custom {
-            format!("Custom title {}", line.value)
-         } else {
-            line.value
-         }
-      })
+      .map(|line| line.value)
       .collect::<Vec<_>>()
       .join("  •  ")
 }
