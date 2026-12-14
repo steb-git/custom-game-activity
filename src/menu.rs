@@ -1725,7 +1725,8 @@ fn button_line(ready: Option<&Details>) -> Result<Node, String> {
 /// page: Back on the right, its banner, its poster beside its logo, name,
 /// genres, facts and description and the store's facts at a glance, in one
 /// frame, its buttons (Load and Remove on the left, its store pages on the
-/// right), its stats, its screenshots, and where it all came from.
+/// right), its stats, its screenshots, where it all came from, and a wide
+/// button back to the settings.
 fn details_view(
    game: &Game,
    art: Option<&(String, bool)>,
@@ -1785,6 +1786,16 @@ fn details_view(
       );
    }
    view.insert(&sources_note(details)?, None);
+   // The whole page's width (the view's column stretches it), at the foot
+   // where a long page ends.
+   view.insert(
+      &details_button(
+         DETAILS_BACK,
+         "Back to custom game activity settings",
+         ButtonStyle::Primary,
+      )?,
+      None,
+   );
    Ok(view)
 }
 
