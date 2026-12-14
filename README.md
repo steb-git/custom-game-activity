@@ -146,7 +146,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
    Then make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
-> Sunbird will ask you to allow three permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+> Sunbird will ask you to allow four permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
 
 ### 2. **Pick your game**
    - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
@@ -179,13 +179,14 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ## What it asks for
 
-When you install it, Sunbird lists three permissions. Here's what each one is for:
+When you install it, Sunbird lists four permissions. Here's what each one is for:
 
 | Permission | Why the plugin needs it |
 |---|---|
 | **Gateway send** | Adds your chosen game to the status update Discord sends, and keeps your usual status in it while a change is being shown. This is the heart of the plugin. |
 | **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. |
-| **Discord write** | Also lets the plugin read, which it uses only to see which status you picked (Online, Idle, Do Not Disturb or Invisible) in your settings (`/users/@me/settings-proto/1`), so it can put it back after showing a change. Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
+| **Discord read** | Reads which status you picked (Online, Idle, Do Not Disturb or Invisible) from your settings (`/users/@me/settings-proto/1`), so the plugin can put it back after showing a change. Nothing else is read. Sunbird always asks for it together with Discord write. |
+| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
 
 ---
 
