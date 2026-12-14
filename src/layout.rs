@@ -131,7 +131,7 @@ const fn char_units(ch: char) -> f32 {
       2.0
    } else {
       match ch {
-         ' ' => 0.55,
+         ' ' | '\u{a0}' => 0.55,
          'i' | 'l' | 'j' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.5,
          'M' | 'W' => 1.7,
          'm' | 'w' => 1.4,
@@ -218,7 +218,9 @@ fn prefix_within(text: &str, room: f32) -> String {
 /// second line. The second line is empty when one is enough.
 pub fn tile_lines(name: &str) -> (String, String) {
    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-   if fits(&name) {
+   // A name on one line is centred between two blank lines a non-breaking
+   // space wide on each side (see `menu::tile`), so it leaves room for them.
+   if width_px(&name) + width_px("\u{a0}\u{a0}") <= tile_px() {
       return (name, String::new());
    }
    // The first line: as many whole words as fit, else as much of the

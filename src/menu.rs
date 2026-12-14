@@ -996,6 +996,16 @@ fn activity_art_row(box_art: bool) -> Result<Node, String> {
    Ok(block)
 }
 
+/// Two blank lines of body text, a non-breaking space wide: what keeps a
+/// one-line tile name as tall as a two-line one.
+fn blank_lines() -> Result<Node, String> {
+   let lines = column(Space::None)?;
+   for _ in 0..2 {
+      lines.insert(&text("\u{a0}", TextStyle::Body)?, None);
+   }
+   Ok(lines)
+}
+
 /// How tall a tile's art is: a poster, or a square icon.
 const fn art_height(art: Option<&(String, bool)>) -> u32 {
    match art {
@@ -1025,17 +1035,25 @@ fn tile(
       art_box.insert(&spacer(POSTER_W, short)?, None);
    }
    item.insert(&art_box, None);
-   // Discord doesn't wrap this text: it's broken into lines here. A
-   // non-breaking space keeps an empty line its height.
-   let lines: [String; 2] = tile_lines(game.display_name()).into();
+   // Discord doesn't wrap this text: it's broken into lines here. A name on
+   // one line sits in a row between two blank two-line columns: the row is
+   // as tall as two lines, whatever Sunbird's line height, and centres it.
+   let (first, second) = tile_lines(game.display_name());
    let name = aligned_column(Space::None, Align::Center)?;
-   for line in lines {
-      let line = if line.is_empty() {
-         "\u{a0}".to_owned()
-      } else {
-         line
-      };
-      name.insert(&text(&line, TextStyle::Body)?, None);
+   let first = if first.is_empty() {
+      "\u{a0}".to_owned()
+   } else {
+      first
+   };
+   if second.is_empty() {
+      let line = row(Space::None)?;
+      line.insert(&blank_lines()?, None);
+      line.insert(&text(&first, TextStyle::Body)?, None);
+      line.insert(&blank_lines()?, None);
+      name.insert(&line, None);
+   } else {
+      name.insert(&text(&first, TextStyle::Body)?, None);
+      name.insert(&text(&second, TextStyle::Body)?, None);
    }
    item.insert(&name, None);
    let line = row(Space::Xs)?;

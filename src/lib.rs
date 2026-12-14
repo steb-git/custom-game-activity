@@ -30,7 +30,11 @@ mod strings;
 #[cfg(not(test))] mod stores;
 #[cfg(not(test))] mod ui;
 
-#[cfg(not(test))] use std::collections::BTreeMap;
+#[cfg(not(test))]
+use std::collections::{
+   BTreeMap,
+   BTreeSet,
+};
 
 #[cfg(not(test))]
 use crate::{
@@ -79,6 +83,7 @@ use crate::{
       VIEW_KEY,
       VIEW_LIST,
       load_games,
+      load_small_posters,
       read_text,
       with,
    },
@@ -87,6 +92,7 @@ use crate::{
       fetch_box_art,
       fetch_portraits,
       look_up,
+      shrink_posters,
    },
    sunbird::plugin::{
       gateway_send::intercept,
@@ -140,6 +146,8 @@ const DEFER_TIMER: u32 = 2;
 const DEFER_POSTERS: u32 = 3;
 /// The account bar button, when start couldn't put it up.
 const DEFER_ACCOUNT: u32 = 4;
+/// The recents' Steam posters, shrunk through Discord after they're found.
+const DEFER_SHRINK: u32 = 5;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -180,6 +188,10 @@ impl Plugin for CustomGameActivity {
          recent,
          played: load_games(PLAYED_KEY),
          portraits: BTreeMap::new(),
+         small_posters: load_small_posters(),
+         shrinking: false,
+         shrink_failed_at: 0,
+         shrink_refused: BTreeSet::new(),
          xbox: BTreeMap::new(),
          box_art: BTreeMap::new(),
          art_tries: BTreeMap::new(),
@@ -223,6 +235,7 @@ impl Plugin for CustomGameActivity {
             refresh_page();
          },
          DEFER_ACCOUNT => keep_account_button().await,
+         DEFER_SHRINK => shrink_posters().await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }

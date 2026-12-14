@@ -189,7 +189,7 @@ When you install it, Sunbird lists four permissions. Here's what each one is for
 | **Gateway send** | Adds your chosen game to the status update Discord sends, and keeps your usual status in it while a change is being shown. This is the heart of the plugin. |
 | **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. |
 | **Discord read** | Reads which status you picked (Online, Idle, Do Not Disturb or Invisible) from your settings (`/users/@me/settings-proto/1`), so the plugin can put it back after showing a change. Nothing else is read. Sunbird always asks for it together with Discord write. |
-| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
+| **Discord write** | Hands the box art's address to Discord (`/applications/<game>/external-assets`), so your activity can show it, and does the same once for each recent game's Steam poster, so Discord can serve it smaller in the menu. It also switches your status for a moment and back (`/users/@me/settings-proto/1`) to show a change. Nothing is posted, and no other setting is changed. |
 
 ---
 
@@ -242,7 +242,7 @@ No personal data is collected or stored.
 
 The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, and your plugin settings, all kept locally on your device. 
 
-Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it. 
+Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; none of those requests include anything about you. With a console badge, the box art's address is also sent to Discord so your activity can show it, and each recent game's Steam poster address is sent to Discord once, so the menu can load a smaller copy. 
 
 To show a change, the plugin reads which status you picked in your Discord settings and switches it for a moment and back; no other setting is read or changed. It only changes what others see on your profile and never installs, launches or runs the game.
 

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
+   DEFER_SHRINK,
    banners::banner,
    game::{
       Game,
@@ -16,6 +17,7 @@ use crate::{
       SEARCHED_KEY,
       field,
       save,
+      save_small_posters,
       with,
    },
    strings::{
@@ -31,6 +33,7 @@ use crate::{
          send as api_send,
       },
       host::{
+         defer,
          now,
          sleep,
       },
@@ -319,8 +322,81 @@ pub async fn fetch_portraits() {
    })
    .unwrap_or_default();
    fetch_portraits_for(&games).await;
+   // On its own, so the posters found so far show without waiting for it.
+   defer(DEFER_SHRINK, 0);
 }
 
+/// Discord's image proxy, which serves a picture Discord has taken at any
+/// size.
+const MEDIA_PROXY: &str = "https://media.discordapp.net/";
+/// The size Steam's posters are shown at: the Xbox Store posters' 160x240
+/// (twice the tile's 80x120), where Steam's own are 300x450.
+const SMALL_POSTER: &str = "width=160&height=240";
+
+/// Has Discord take each recent's Steam poster once, and keeps the address
+/// of its copy at [`SMALL_POSTER`] size: Steam has no smaller poster and
+/// doesn't resize its own, Discord's proxy does. One run at a time. A
+/// poster Discord refuses is skipped until restart, and a refusal pauses the
+/// rest for [`ART_RETRY_MS`] (on a timer of its own, so poster lookups for
+/// new recents go on). Saved, so each poster is asked about once.
+pub async fn shrink_posters() {
+   let wanted = with(|state| {
+      if state.shrinking
+         || !state.posters
+         || now().saturating_sub(state.shrink_failed_at) < ART_RETRY_MS
+      {
+         return None;
+      }
+      let mut wanted = state
+         .recent
+         .iter()
+         .chain(&state.played)
+         .map(|game| state.known(game))
+         .filter(|game| state.xbox_art(game, true).is_none())
+         .filter_map(|game| Some((state.steam_poster(&game)?, game.id)))
+         .filter(|(url, _)| {
+            !state.small_posters.contains_key(url) && !state.shrink_refused.contains(url)
+         })
+         .collect::<Vec<_>>();
+      wanted.sort();
+      wanted.dedup_by(|a, b| a.0 == b.0);
+      state.shrinking = !wanted.is_empty();
+      Some(wanted)
+   })
+   .flatten()
+   .unwrap_or_default();
+   if wanted.is_empty() {
+      return;
+   }
+   for (url, app) in wanted {
+      let small = external_asset(&app, &url).await.and_then(|key| {
+         let path = key.strip_prefix("mp:")?;
+         let joiner = if path.contains('?') { '&' } else { '?' };
+         Some(format!("{MEDIA_PROXY}{path}{joiner}{SMALL_POSTER}"))
+      });
+      let Some(small) = small else {
+         with(|state| {
+            state.shrink_refused.insert(url);
+            state.shrink_failed_at = now();
+         });
+         break;
+      };
+      with(|state| state.small_posters.insert(url, small));
+   }
+   // Only the recents' posters are kept, so the saved list stays small.
+   with(|state| {
+      let kept = state
+         .recent
+         .iter()
+         .chain(&state.played)
+         .filter_map(|game| state.steam_poster(&state.known(game)))
+         .collect::<Vec<_>>();
+      state.small_posters.retain(|url, _| kept.contains(url));
+      save_small_posters(&state.small_posters);
+      state.shrinking = false;
+   });
+   refresh_page();
+}
 /// Fetches the posters for `games` that don't have them yet: the Xbox
 /// Store's first, then Steam's, in one request to Steam's store API, for
 /// the games the Xbox Store has no poster for. Does nothing while square

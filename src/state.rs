@@ -2,7 +2,10 @@
 
 use std::{
    cell::RefCell,
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
 };
 
 use crate::{
@@ -63,6 +66,8 @@ pub const PLAYED_KEY: &str = "recentPlayed";
 pub const VIEW_KEY: &str = "recentsView";
 /// [`ART_POSTER`] or [`ART_SQUARE`].
 pub const ART_KEY: &str = "artStyle";
+/// Discord's resized copies of Steam's posters, by the poster's address.
+pub const SMALL_POSTERS_KEY: &str = "smallPosters";
 /// [`ACTIVITY_BOX_ART`] or [`ACTIVITY_ICON`].
 pub const ACTIVITY_ART_KEY: &str = "activityArt";
 
@@ -237,6 +242,16 @@ pub struct State {
    pub played:            Vec<Game>,
    /// Steam's listing with portrait art, by Steam app ID (`None`: none).
    pub portraits:         BTreeMap<String, Option<Listing>>,
+   /// Discord's copies of Steam's posters at the Xbox posters' size, by the
+   /// Steam poster's address ([`SMALL_POSTERS_KEY`]).
+   pub small_posters:     BTreeMap<String, String>,
+   /// Whether `shrink_posters` is running (one run at a time).
+   pub shrinking:         bool,
+   /// When Discord last refused a poster to shrink: the rest wait
+   /// [`ART_RETRY_MS`](crate::stores::ART_RETRY_MS).
+   pub shrink_failed_at:  u64,
+   /// The posters Discord refused, skipped until restart.
+   pub shrink_refused:    BTreeSet<String>,
    /// Xbox Store products by product ID (`None`: the catalog has none).
    pub xbox:              BTreeMap<String, Option<XboxItem>>,
    /// Store box art by Discord application ID (`None`: there's none).
@@ -405,12 +420,18 @@ impl State {
    }
 
    /// Steam's poster for `game`, from its best-matching app.
-   fn steam_poster(&self, game: &Game) -> Option<String> {
+   pub fn steam_poster(&self, game: &Game) -> Option<String> {
       let listings = game
          .steam
          .iter()
          .filter_map(|id| self.portraits.get(id)?.as_ref());
       best_listing(&game.name, listings).map(|listing| listing.art.clone())
+   }
+
+   /// Steam's poster at `url`, through Discord's resized copy once there's
+   /// one: Steam has no smaller poster and doesn't resize its own.
+   fn small_poster(&self, url: String) -> String {
+      self.small_posters.get(&url).cloned().unwrap_or(url)
    }
 
    /// The art for `game` and whether it's a portrait: with posters on, the
@@ -419,7 +440,7 @@ impl State {
       if self.posters
          && let Some(url) = self
             .xbox_art(game, true)
-            .or_else(|| self.steam_poster(game))
+            .or_else(|| self.steam_poster(game).map(|url| self.small_poster(url)))
       {
          return Some((url, true));
       }
@@ -463,6 +484,26 @@ pub fn field(value: &Value, key: &str) -> String {
       .get(key)
       .and_then(|v| v.text().or_else(|| v.unsigned().map(|n| n.to_string())))
       .unwrap_or_default()
+}
+
+/// The saved resized copies of Steam's posters ([`SMALL_POSTERS_KEY`]).
+pub fn load_small_posters() -> BTreeMap<String, String> {
+   read(SMALL_POSTERS_KEY).map_or_default(|map| {
+      map.entries()
+         .into_iter()
+         .filter_map(|(url, small)| Some((url, small.text()?)))
+         .collect()
+   })
+}
+
+/// Saves the resized copies of Steam's posters.
+pub fn save_small_posters(map: &BTreeMap<String, String>) {
+   let entries = map
+      .iter()
+      .map(|(url, small)| format!("{}:{}", quote(url), quote(small)))
+      .collect::<Vec<_>>()
+      .join(",");
+   save(SMALL_POSTERS_KEY, &format!("{{{entries}}}"));
 }
 
 pub fn save_games(key: &str, games: &[Game]) {
