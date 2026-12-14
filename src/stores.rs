@@ -127,6 +127,31 @@ async fn get_json(url: String) -> Result<Value, String> {
       .ok_or_else(|| "Unexpected response".to_owned())
 }
 
+/// Discord's app directory, which has a page for the apps listed in it
+/// (bots and apps; most games aren't).
+const DIRECTORY: &str = "https://discord.com/api/v9/application-directory-static/applications";
+
+/// Whether application `id` has a page in Discord's app directory: the
+/// directory answers its listing, or 404/403 when it has none.
+pub async fn has_directory_page(id: &str) -> Result<bool, String> {
+   if !valid_id(id) {
+      return Ok(false);
+   }
+   let response = fetch(Request {
+      method:  Method::Get,
+      url:     format!("{DIRECTORY}/{id}"),
+      headers: vec![],
+      body:    None,
+   })
+   .await
+   .map_err(|err| format!("{err:?}"))?;
+   match response.status {
+      200..=299 => Ok(true),
+      403 | 404 => Ok(false),
+      status => Err(format!("HTTP {status}")),
+   }
+}
+
 /// What `detectable_games` does after looking at the state.
 enum Load {
    /// Nothing to download: the list is there, or it failed a moment ago.

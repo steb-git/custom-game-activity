@@ -82,6 +82,7 @@ use crate::{
       detectable_games,
       fetch_box_art,
       fetch_portraits,
+      has_directory_page,
       look_up,
    },
    strings::{
@@ -651,7 +652,10 @@ pub async fn handle(tag: u32, event: Event) {
          true
       },
       // Opening a game's page changes nothing friends see.
-      (tag, Event::Press) if open_game_page(tag) => false,
+      (tag, Event::Press) if page_slot(tag).is_some() => {
+         open_game_page(tag).await;
+         false
+      },
       (tag, Event::Press) => {
          pressed(tag);
          true
@@ -674,25 +678,41 @@ fn game_page_url(id: &str) -> String {
    format!("discord://-/application-directory/{id}")
 }
 
-/// Opens the Discord page of the recent game whose View Game Page button
-/// `tag` is. Returns whether `tag` was one.
-fn open_game_page(tag: u32) -> bool {
-   let game = [RECENT_BASE, PLAYED_BASE]
+/// The recents group and place of the View Game Page button `tag`, if it
+/// is one.
+fn page_slot(tag: u32) -> Option<(u32, usize)> {
+   [RECENT_BASE, PLAYED_BASE]
       .into_iter()
-      .find_map(|base| slot(tag, base + PAGE_OFFSET, RECENTS).map(|at| recent_at(base, at)));
-   let Some(game) = game else {
-      return false;
-   };
-   if let Some(game) = game {
-      let url = game_page_url(&game.id);
-      if let Err(err) = open_url(&url) {
-         write(Level::Warn, &format!("open {url}: {err:?}"));
-         toast("Couldn't open the game's page.");
-      }
-   }
-   true
+      .find_map(|base| slot(tag, base + PAGE_OFFSET, RECENTS).map(|at| (base, at)))
 }
 
+/// Opens the Discord page of the recent game whose View Game Page button
+/// `tag` is, if Discord has one; else says there's none.
+async fn open_game_page(tag: u32) {
+   let Some(game) = page_slot(tag).and_then(|(base, at)| recent_at(base, at)) else {
+      return;
+   };
+   match has_directory_page(&game.id).await {
+      Ok(true) => {
+         let url = game_page_url(&game.id);
+         if let Err(err) = open_url(&url) {
+            write(Level::Warn, &format!("open {url}: {err:?}"));
+            toast("Couldn't open the game's page.");
+         }
+      },
+      Ok(false) => {
+         banner(
+            &format!("No game page found for {}", game.display_name()),
+            "It may not be a game, or Discord's database doesn't have a page for it.",
+            game.icon_url().as_deref(),
+         );
+      },
+      Err(err) => {
+         write(Level::Warn, &format!("game page check: {err}"));
+         toast("Couldn't check for a game page. Try again in a moment.");
+      },
+   }
+}
 /// A press on one of the menu's numbered buttons: a platform, a prediction,
 /// or a recent game's Load or Remove.
 fn pressed(tag: u32) {
