@@ -127,6 +127,23 @@ pub fn icon(path: &str) -> Icon {
    ))
 }
 
+/// One tile of `icon` drawn `tiles` times larger: the part at column `x`
+/// and row `y` of a `tiles` x `tiles` grid, in a tile's own 20px box (its
+/// view narrowed to that part). Sunbird draws every icon in that one box,
+/// so a grid of these with no gaps makes a large icon.
+pub fn icon_tile(icon: &Icon, x: u32, y: u32, tiles: u32) -> Icon {
+   let side = 24.0 / f64::from(tiles.max(1));
+   let (left, top) = (side * f64::from(x), side * f64::from(y));
+   match icon {
+      Icon::Svg(svg) => {
+         Icon::Svg(svg.replace(
+            r#"viewBox="0 0 24 24""#,
+            &format!(r#"viewBox="{left} {top} {side} {side}""#),
+         ))
+      },
+      other => other.clone(),
+   }
+}
 fn logo(path: &str) -> Icon {
    Icon::Svg(format!(
       r##"{SVG_OPEN}<path fill="#000" d="{path}"/></svg>"##

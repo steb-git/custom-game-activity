@@ -1295,7 +1295,7 @@ const STEAM_BLUE: u32 = 0x1A_9F_FF;
 const XBOX_GREEN: u32 = 0x10_7C_10;
 
 /// How large the game's icon is drawn above its facts at a glance.
-const GLANCE_ICON: u32 = 112;
+const GLANCE_ICON: u32 = 156;
 
 /// How wide Sunbird draws an icon, in pixels.
 const ICON_PX: u32 = 20;
@@ -1532,30 +1532,46 @@ pub struct Standing {
    of:    usize,
 }
 
-/// How wide a stat's words may run in its pane: the pane less its padding
-/// (the divider after it sits half a piece past its end).
-const STAT_TEXT_PX: u32 = STAT_PANE * PIECE_PX - PANE_PAD;
+/// How wide a stat's words may run in its pane: the pane between the lines
+/// on either side, less a little room.
+const STAT_TEXT_PX: u32 = STAT_PANE * PIECE_PX - 8;
+/// How many icon tiles across (and down) a stat's large icon is.
+const STAT_ICON_TILES: u32 = 2;
 
-/// One stat for its own pane: its icon, its value (a coloured heading, or a
-/// node such as a badge), what it counts (two lines at most) and a pill;
-/// with how tall it is (px).
+/// One stat for its own pane, every part centred across it: a large icon,
+/// its value (a coloured heading, or a node such as a badge), what it
+/// counts (two lines at most, each centred) and a pill; with how tall it is
+/// (px).
 fn stat_column(
-   path: &str,
+   icon: &Icon,
    value: &Node,
    value_px: u32,
    label: &str,
    pill: (&str, u32),
 ) -> Result<(Node, u32), String> {
-   let column = aligned_column(Space::Sm, Align::Start)?;
-   column.insert(&glyph(path)?, None);
-   let words = aligned_column(Space::Xs, Align::Start)?;
+   let column = aligned_column(Space::Sm, Align::Center)?;
+   // As wide as the text may run, so the rest centres on it.
+   column.insert(&spacer(STAT_TEXT_PX, 0)?, None);
+   column.insert(&crate::ui::big_icon(icon, STAT_ICON_TILES)?, None);
+   let words = aligned_column(Space::Xs, Align::Center)?;
    words.insert(value, None);
    let label = wrap(label, STAT_TEXT_PX, 2);
-   words.insert(&text(&label, TextStyle::Muted)?, None);
+   let lines = aligned_column(Space::None, Align::Center)?;
+   for line in label.lines() {
+      lines.insert(&text(line, TextStyle::Muted)?, None);
+   }
+   words.insert(&lines, None);
    column.insert(&words, None);
    column.insert(&badge(pill.0, pill.1)?, None);
-   let words_px = value_px + GAP_XS + lines_px(line_count(&label), BODY_LINE);
-   Ok((column, stacked(&[ICON_PX, words_px, BADGE_PX], GAP_SM)))
+   // One body line per label line (separate texts, nothing between).
+   let label_px = lines_px(1, BODY_LINE) * line_count(&label);
+   let words_px = value_px + GAP_XS + label_px;
+   // The width spacer counts as an item, with a gap after it.
+   let icon_px = ICON_PX * STAT_ICON_TILES;
+   Ok((
+      column,
+      GAP_SM + stacked(&[icon_px, words_px, BADGE_PX], GAP_SM),
+   ))
 }
 
 /// The game's four stats, each a column for its own pane: how often it was
@@ -1564,7 +1580,7 @@ fn stat_column(
 fn stat_columns(
    stats: Stats,
    standings: [Option<Standing>; 3],
-) -> Result<(Vec<Node>, u32), String> {
+) -> Result<(Vec<(Node, u32)>, u32), String> {
    let heading = lines_px(1, HEADING_LINE);
    let counts = [
       (JOYSTICK, stats.played.to_string(), "Times played"),
@@ -1581,11 +1597,18 @@ fn stat_columns(
          None => ("NOT YET".to_owned(), PREVIEW_PILL),
       };
       let value = colored(value, TextStyle::Heading, Some(STAT_COLORS[at]))?;
-      let (column, px) = stat_column(path, &value, heading, label, (&pill.0, pill.1))?;
-      columns.push(column);
+      let (column, px) = stat_column(
+         &crate::icons::icon(path),
+         &value,
+         heading,
+         label,
+         (&pill.0, pill.1),
+      )?;
+      columns.push((column, px));
       tallest = tallest.max(px);
    }
-   let (value, value_px, pill) = match stats.top_platform() {
+   // The badge set most: its logo, and its name in its colour.
+   let (logo, value, pill) = match stats.top_platform() {
       Some((platform, count)) => {
          let name = platform_name(platform).unwrap_or("No badge");
          let times = if count == 1 {
@@ -1594,27 +1617,27 @@ fn stat_columns(
             format!("SET {count} TIMES")
          };
          (
-            badge(&name.to_uppercase(), platform_color(platform))?,
-            BADGE_PX,
+            platform_icon(platform),
+            colored(name, TextStyle::Heading, Some(platform_color(platform)))?,
             (times, PREVIEW_PILL),
          )
       },
       None => {
          (
+            crate::icons::icon(GAMEPAD),
             colored("None yet", TextStyle::Heading, Some(GREY))?,
-            heading,
             ("NOT YET".to_owned(), PREVIEW_PILL),
          )
       },
    };
    let (column, px) = stat_column(
-      GAMEPAD,
+      &logo,
       &value,
-      value_px,
+      heading,
       "Platform set most",
       (&pill.0, pill.1),
    )?;
-   columns.push(column);
+   columns.push((column, px));
    Ok((columns, tallest.max(px)))
 }
 /// How wide the link buttons are: the links' pane less its icon, the gap
@@ -1665,7 +1688,8 @@ fn links_pane(ready: Option<&Details>) -> Result<(Node, u32), String> {
    Ok((pane, stacked(&heights, GAP_SM)))
 }
 /// The stats and the links in one frame, each stat in its own pane and the
-/// links in the last, the frame's dividers between them, their tops level.
+/// links in the last, the frame's dividers between them: the links from
+/// the top, each stat in the middle of its pane both ways.
 fn stats_and_links(
    stats: Stats,
    standings: [Option<Standing>; 3],
@@ -1675,8 +1699,15 @@ fn stats_and_links(
    let (links, links_px) = links_pane(ready)?;
    let (tall, top) = fit(stats_px.max(links_px));
    let mut panes = Vec::with_capacity(columns.len() + 1);
-   for column in &columns {
-      panes.push((pane(&lowered(column, top)?, PANE_PAD)?, STAT_PANE));
+   for (at, (column, px)) in columns.iter().enumerate() {
+      let px = *px;
+      // Between the line before the pane (the frame's edge, a piece before
+      // it, for the first; else a divider half a piece before it) and the
+      // divider half a piece past it.
+      let before = if at == 0 { PIECE_PX } else { PIECE_PX / 2 };
+      let pad = (STAT_PANE * PIECE_PX + PIECE_PX / 2).saturating_sub(before + STAT_TEXT_PX) / 2;
+      let down = (tall * PIECE_PX).saturating_sub(px + 1) / 2;
+      panes.push((pane(&lowered(column, down)?, pad)?, STAT_PANE));
    }
    panes.push((pane(&lowered(&links, top)?, PANE_PAD)?, LINKS_PANE));
    crate::ui::framed_split_aligned(&panes, tall, Paint::Faint, Align::Start)
@@ -1687,7 +1718,7 @@ fn stats_and_links(
 fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), String> {
    let glance = aligned_column(Space::Sm, Align::Start)?;
    let mut heights = Vec::new();
-   if let Some(icon) = game.icon_url() {
+   if let Some(icon) = game.large_icon_url() {
       // In the middle of the pane between its two lines: its left one sits
       // half a piece before it, its right one half a piece past its end.
       let centred = row(Space::None)?;
@@ -1956,7 +1987,7 @@ pub fn show_details() {
             state
                .portrait(&game)
                .map(|url| (url, true))
-               .or_else(|| game.icon_url().map(|url| (url, false)))
+               .or_else(|| game.large_icon_url().map(|url| (url, false)))
          },
       };
       let stats = state.stats.get(&game.id).copied().unwrap_or_default();

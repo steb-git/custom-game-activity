@@ -22,6 +22,14 @@ pub struct Game {
 }
 
 impl Game {
+   /// The icon at 512px, for where it's drawn large: Discord's CDN serves
+   /// it at the size asked, and 128 is blurry past about 100px on a scaled
+   /// screen.
+   pub fn large_icon_url(&self) -> Option<String> {
+      self
+         .icon_url()
+         .map(|url| url.replace("?size=128", "?size=512"))
+   }
    /// Discord's CDN address for the game's icon, or `None` when it has none.
    pub fn icon_url(&self) -> Option<String> {
       (safe(&self.id) && safe(&self.icon)).then(|| {

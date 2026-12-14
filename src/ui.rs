@@ -2,7 +2,10 @@
 //! from icon pieces.
 
 use crate::{
-   icons::icon,
+   icons::{
+      icon,
+      icon_tile,
+   },
    layout::{
       LABEL_LINE_PX,
       LIVE_X,
@@ -332,6 +335,22 @@ pub fn pane(content: &Node, pad: u32) -> Result<Node, String> {
    padded.insert(&spacer(pad, 0)?, None);
    padded.insert(content, None);
    Ok(padded)
+}
+
+/// `icon` drawn `tiles` times an icon's size, out of a grid of tiles.
+pub fn big_icon(icon: &Icon, tiles: u32) -> Result<Node, String> {
+   let grid = column(Space::None)?;
+   for y in 0..tiles {
+      let line = row(Space::None)?;
+      for x in 0..tiles {
+         line.insert(
+            &node(STATIC, &Component::Icon(icon_tile(icon, x, y, tiles)))?,
+            None,
+         );
+      }
+      grid.insert(&line, None);
+   }
+   Ok(grid)
 }
 
 /// An icon made elsewhere, like a store's logo.
