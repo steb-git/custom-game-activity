@@ -1532,52 +1532,77 @@ pub struct Standing {
    of:    usize,
 }
 
-/// How wide a stat's value-and-label column is, so the rank pills line up.
-const STAT_WORDS_W: u32 = 190;
+/// How wide the stats' label column is (icon, gap, "Times set as your
+/// game"), and their values' column after the line.
+const STAT_LABEL_W: u32 = 184;
+const STAT_VALUE_W: u32 = 96;
 
-/// The game's stats on the left, each a row with its icon, its value in its
-/// colour over what it counts, and where the game stands by it; how tall
-/// they are (px).
-fn stats_pane(stats: Stats, standings: [Option<Standing>; 3]) -> Result<(Node, u32), String> {
+/// The game's stats on the left as a small table like the status lines:
+/// icon and grey label, a faint line down the table, then the value in its
+/// colour and, on the pane's right, where the game stands by it. Each row is
+/// whole pieces tall (so the line's pieces meet), as tall as spreads the
+/// rows down to `fill` pixels beside the links. With how tall it is (px).
+fn stats_pane(
+   stats: Stats,
+   standings: [Option<Standing>; 3],
+   fill: u32,
+) -> Result<(Node, u32), String> {
    let tiles = [
       (JOYSTICK, stats.played.to_string(), "Times played"),
       (PEN, stats.set.to_string(), "Times set as your game"),
       (CLOCK, shown_time(stats.shown_ms), "Shown as your status"),
    ];
-   let pane = aligned_column(Space::Md, Align::Start)?;
+   let label_px = lines_px(1, LABEL_LINE);
+   let rows = u32::try_from(tiles.len()).unwrap_or(3);
+   let row_px =
+      (fill.saturating_sub(label_px + GAP_SM) / rows / PIECE_PX * PIECE_PX).max(PIECE_PX * 2);
+   // What's left of the pane after the label column, the line and its gap,
+   // the value column, and the padding on both sides.
+   let room = (STATS_PANE * PIECE_PX)
+      .saturating_sub(PANE_PAD * 2 + STAT_LABEL_W + PIECE_PX + 6 + STAT_VALUE_W);
+   let pane = aligned_column(Space::None, Align::Start)?;
    pane.insert(&text("YOUR STATS", TextStyle::Label)?, None);
-   let mut heights = vec![lines_px(1, LABEL_LINE)];
+   pane.insert(&spacer(0, GAP_SM)?, None);
    for (at, (path, value, label)) in tiles.iter().enumerate() {
-      let words = aligned_column(Space::None, Align::Start)?;
-      words.insert(&spacer(STAT_WORDS_W, 0)?, None);
-      words.insert(
-         &colored(value, TextStyle::Heading, Some(STAT_COLORS[at]))?,
-         None,
-      );
-      words.insert(&text(label, TextStyle::Muted)?, None);
       let (note, color) = match standings[at] {
          Some(Standing { of: 1, .. }) => ("ONLY GAME SO FAR".to_owned(), STAT_LEAD),
          Some(Standing { place: 1, .. }) => ("TOP OF YOUR GAMES".to_owned(), STAT_LEAD),
          Some(Standing { place, of }) => (format!("#{place} OF {of} GAMES"), PREVIEW_PILL),
          None => ("NOT YET".to_owned(), PREVIEW_PILL),
       };
-      let line = row(Space::Md)?;
-      line.insert(&glyph(path)?, None);
-      line.insert(&words, None);
-      line.insert(&badge(&note, color)?, None);
-      pane.insert(&line, None);
-      heights.push(lines_px(1, HEADING_LINE) + lines_px(1, BODY_LINE));
+      let cells = row(Space::None)?;
+      let name_cell = column(Space::None)?;
+      name_cell.insert(&spacer(STAT_LABEL_W, 0)?, None);
+      let name = row(Space::Sm)?;
+      name.insert(&glyph(path)?, None);
+      name.insert(&text(label, TextStyle::Muted)?, None);
+      name_cell.insert(&name, None);
+      cells.insert(&name_cell, None);
+      cells.insert(&rule(row_px, Paint::Faint)?, None);
+      cells.insert(&spacer(6, 0)?, None);
+      let value_cell = aligned_column(Space::None, Align::Start)?;
+      value_cell.insert(&spacer(STAT_VALUE_W, 0)?, None);
+      value_cell.insert(
+         &colored(value, TextStyle::Heading, Some(STAT_COLORS[at]))?,
+         None,
+      );
+      cells.insert(&value_cell, None);
+      // The pill on the pane's right, a little short in case it runs wide.
+      cells.insert(&spacer(room.saturating_sub(pill_px(&note) + 4), 0)?, None);
+      cells.insert(&badge(&note, color)?, None);
+      pane.insert(&cells, None);
    }
-   Ok((pane, stacked(&heights, GAP_MD)))
+   Ok((pane, label_px + GAP_SM + rows * row_px))
 }
-
-/// How wide the link buttons are: the links' pane less its padding, the
-/// divider's half piece, each button's icon and the gap after it.
-const LINK_BUTTON_W: u32 = LINKS_PANE * PIECE_PX - PANE_PAD * 2 - PIECE_PX / 2 - ICON_PX - GAP_SM;
+/// How wide the link buttons are: the links' pane less its icon, the gap
+/// after it, and the padding on both sides (on the right, the frame's line
+/// half a piece past the pane leaves as much again as the divider on the
+/// left).
+const LINK_BUTTON_W: u32 = LINKS_PANE * PIECE_PX - PANE_PAD * 2 - ICON_PX - GAP_SM;
 
 /// The game's links on the right, each a wide button after its icon: its
-/// store pages, its Steam Community hub, PC Gaming Wiki and its trailers; how
-/// tall they are (px).
+/// store pages, its Steam Community hub, PC Gaming Wiki and its trailers;
+/// how tall they are (px).
 fn links_pane(ready: Option<&Details>) -> Result<(Node, u32), String> {
    let steam = ready.is_some_and(|details| !details.steam_id.is_empty());
    let xbox = ready.is_some_and(|details| !details.xbox_id.is_empty());
@@ -1616,15 +1641,14 @@ fn links_pane(ready: Option<&Details>) -> Result<(Node, u32), String> {
    }
    Ok((pane, stacked(&heights, GAP_SM)))
 }
-
 /// The stats and the links side by side in one frame, their tops level.
 fn stats_and_links(
    stats: Stats,
    standings: [Option<Standing>; 3],
    ready: Option<&Details>,
 ) -> Result<Node, String> {
-   let (left, left_px) = stats_pane(stats, standings)?;
    let (right, right_px) = links_pane(ready)?;
+   let (left, left_px) = stats_pane(stats, standings, right_px)?;
    let (tall, top) = fit(left_px.max(right_px));
    crate::ui::framed_split_aligned(
       &[
@@ -1730,7 +1754,7 @@ fn info_frame(
    let (info, info_px) = details_info(game, details)?;
    let (glance, glance_px) = glance_pane(game, details)?;
    // Centred on each other: an icon (narrower) over the buttons.
-   let poster = aligned_column(Space::Sm, Align::Center)?;
+   let poster = aligned_column(Space::None, Align::Center)?;
    let art_h = match art {
       Some((url, true)) => {
          poster.insert(
@@ -1753,15 +1777,26 @@ fn info_frame(
       ),
       (DETAILS_REMOVE, "Remove from recent", ButtonStyle::Secondary),
    ];
-   for (tag, label, style) in actions {
+   let buttons = u32::try_from(actions.len()).unwrap_or(2);
+   let buttons_px = BUTTON_PX * buttons + GAP_SM * (buttons - 1);
+   let (tall, top) = fit(info_px.max(glance_px).max(art_h + GAP_SM + buttons_px));
+   // The buttons in the middle of the room between the poster and the
+   // frame's lower line (half a piece under the pane's foot), however tall
+   // the info beside them makes the frame.
+   let below = (tall * PIECE_PX + PIECE_PX / 2).saturating_sub(top + art_h);
+   poster.insert(
+      &spacer(0, (below.saturating_sub(buttons_px) / 2).max(GAP_SM))?,
+      None,
+   );
+   for (at, (tag, label, style)) in actions.into_iter().enumerate() {
+      if at > 0 {
+         poster.insert(&spacer(0, GAP_SM)?, None);
+      }
       poster.insert(
          &details_button(tag, &padded_label(label, DETAILS_POSTER_W), style)?,
          None,
       );
    }
-   let buttons = u32::try_from(actions.len()).unwrap_or(2);
-   let poster_px = art_h + (GAP_SM + BUTTON_PX) * buttons;
-   let (tall, top) = fit(info_px.max(glance_px).max(poster_px));
    // Centred between the frame's left line (on the edge of the piece before
    // the pane) and the divider (half a piece past the pane).
    let poster_pad =

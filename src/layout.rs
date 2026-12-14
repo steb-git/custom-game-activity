@@ -380,15 +380,21 @@ pub fn heading_px(label: &str) -> u32 {
 }
 
 /// About how wide one of Discord's small buttons labelled `label` is, in
-/// pixels: its text (a little bolder than body text) and padding, 60 at
-/// least. Measured: Load 60, Remove 72, "Xbox Store Page" 123.
+/// pixels: its text (a little bolder than body text), its no-break spaces
+/// (narrower there than body text's spaces) and padding, 60 at least.
+/// Measured: Load 60, Remove 72, "Load custom game activity" 186, "Steam
+/// Store Page" with 44 no-break spaces 266.
 #[expect(
    clippy::cast_possible_truncation,
    clippy::cast_sign_loss,
+   clippy::cast_precision_loss,
+   clippy::suboptimal_flops,
    reason = "a small pixel count"
 )]
 pub fn button_px(label: &str) -> u32 {
-   ((width_px(label) * 1.05) as u32 + 25).max(60)
+   let spaces = label.chars().filter(|&ch| ch == '\u{a0}').count();
+   let text: String = label.chars().filter(|&ch| ch != '\u{a0}').collect();
+   (width_px(&text) * 1.06 + spaces as f32 * 2.95 + 27.0).max(60.0) as u32
 }
 /// Its screenshots: up to four in a row, 16:9.
 const SHOT_COUNT: u32 = 4;
@@ -625,18 +631,22 @@ mod tests {
 
    #[test]
    fn button_widths_match_discords() {
-      // Measured in Discord: Load 60 (its minimum), Remove 72, "Xbox Store
-      // Page" 123.
-      assert_eq!(button_px("Load"), 60);
-      assert!(
-         button_px("Remove").abs_diff(72) <= 5,
-         "{}",
-         button_px("Remove")
-      );
-      let store = button_px("Xbox Store Page");
-      assert!(store.abs_diff(123) <= 6, "{store}");
+      // Measured in Discord.
+      let near = |label: &str, px: u32, slack: u32| {
+         let est = button_px(label);
+         assert!(est.abs_diff(px) <= slack, "{label}: {est} vs {px}");
+      };
+      near("Load", 60, 0);
+      near("Remove", 72, 3);
+      near("Load custom game activity", 186, 4);
+      let pad = |label: &str, spaces: usize| {
+         let side = "\u{a0}".repeat(spaces / 2);
+         format!("{side}{label}{side}")
+      };
+      near(&pad("Steam Store Page", 44), 266, 8);
+      near(&pad("PCGamingWiki", 52), 272, 8);
+      near(&pad("Remove from recent", 10), 178, 6);
    }
-
    #[test]
    fn result_names_are_cut_short() {
       assert_eq!(result_name("Halo Infinite"), "Halo Infinite");
