@@ -1104,6 +1104,9 @@ fn blank_lines() -> Result<Node, String> {
    Ok(lines)
 }
 
+/// How wide a list's art is: the placeholder's two icons.
+const LIST_ART_W: u32 = ICON_PX * 2;
+
 /// How tall a tile's art is: a poster, or a square icon.
 const fn art_height(art: Option<&(String, bool)>) -> u32 {
    match art {
@@ -1126,8 +1129,18 @@ fn tile(
    let item = aligned_column(Space::Xs, Align::Center)?;
    item.insert(&spacer(TILE_W, 0)?, None);
    let art_box = aligned_column(Space::None, Align::Center)?;
-   if let Some((url, _)) = art {
-      art_box.insert(&picture(url.clone(), POSTER_W, art_height(art))?, None);
+   match art {
+      // A poster with no address is the placeholder (as big, in icons).
+      Some((url, true)) if url.is_empty() => {
+         art_box.insert(
+            &crate::ui::placeholder(POSTER_W / ICON_PX, POSTER_H / ICON_PX)?,
+            None,
+         );
+      },
+      Some((url, _)) => {
+         art_box.insert(&picture(url.clone(), POSTER_W, art_height(art))?, None);
+      },
+      None => {},
    }
    let short = art_h.saturating_sub(if art.is_some() { art_height(art) } else { 0 });
    if short > 0 {
@@ -1266,7 +1279,16 @@ fn shelf(
             } else {
                PREDICTION_ART
             };
-            line.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
+            // Every list's art as wide as the placeholder's two icons, so
+            // the names line up.
+            let cell = aligned_column(Space::None, Align::Center)?;
+            cell.insert(&spacer(LIST_ART_W, 0)?, None);
+            if url.is_empty() {
+               cell.insert(&crate::ui::placeholder(2, 3)?, None);
+            } else {
+               cell.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
+            }
+            line.insert(&cell, None);
          }
          let info = column(Space::Xs)?;
          info.insert(&text(game.display_name(), TextStyle::Body)?, None);
@@ -1813,6 +1835,14 @@ fn info_frame(
    // Centred on each other: an icon (narrower) over the buttons.
    let poster = aligned_column(Space::None, Align::Center)?;
    let art_h = match art {
+      // No art anywhere: the placeholder, about the poster's size.
+      Some((url, true)) if url.is_empty() => {
+         poster.insert(
+            &crate::ui::placeholder(DETAILS_POSTER_W / ICON_PX, DETAILS_POSTER_H / ICON_PX)?,
+            None,
+         );
+         DETAILS_POSTER_H / ICON_PX * ICON_PX
+      },
       Some((url, true)) => {
          poster.insert(
             &picture(url.clone(), DETAILS_POSTER_W, DETAILS_POSTER_H)?,
@@ -1976,6 +2006,7 @@ pub fn show_details() {
       let Some((_, game)) = state.page.as_ref().and_then(|page| page.viewing.clone()) else {
          return;
       };
+      let game = state.known(&game);
       let page = state.page.as_ref();
       let failed = page.is_some_and(|page| page.details_failed);
       let partial = page.and_then(|page| page.partial.as_ref());
@@ -1990,10 +2021,16 @@ pub fn show_details() {
             Some((details.poster.clone(), true))
          },
          _ => {
-            state
-               .portrait(&game)
-               .map(|url| (url, true))
-               .or_else(|| game.large_icon_url().map(|url| (url, false)))
+            Some(
+               state
+                  .portrait(&game)
+                  .map(|url| (url, true))
+                  .or_else(|| game.cover_url().map(|url| (url, false)))
+                  .or_else(|| game.large_icon_url().map(|url| (url, false)))
+                  // The placeholder.
+                  .unwrap_or_default(),
+            )
+            .map(|(url, portrait)| (url.clone(), portrait || url.is_empty()))
          },
       };
       let stats = state.stats.get(&game.id).copied().unwrap_or_default();

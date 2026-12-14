@@ -19,6 +19,9 @@ pub struct Game {
    /// has several (editions, bundles, DLC) in no useful order, so the right
    /// one is picked by its title ([`best_listing`]).
    pub xbox:  Vec<String>,
+   /// The hash of the game's cover on Discord's CDN (a square picture,
+   /// often with its logo), from the same list, or empty.
+   pub cover: String,
 }
 
 impl Game {
@@ -30,6 +33,17 @@ impl Game {
          .icon_url()
          .map(|url| url.replace("?size=128", "?size=512"))
    }
+   /// Discord's CDN address for the game's cover, or `None` when it has
+   /// none: for where there's no store art.
+   pub fn cover_url(&self) -> Option<String> {
+      (safe(&self.id) && safe(&self.cover)).then(|| {
+         format!(
+            "https://cdn.discordapp.com/app-icons/{}/{}.png?size=512",
+            self.id, self.cover
+         )
+      })
+   }
+
    /// Discord's CDN address for the game's icon, or `None` when it has none.
    pub fn icon_url(&self) -> Option<String> {
       (safe(&self.id) && safe(&self.icon)).then(|| {
@@ -265,6 +279,7 @@ mod tests {
          icon:  "abc123".to_owned(),
          steam: vec!["730".to_owned()],
          xbox:  vec!["9NBLGGH4R315".to_owned()],
+         cover: "def456".to_owned(),
       };
       assert_eq!(
          game.to_json(),
@@ -274,8 +289,14 @@ mod tests {
          game.icon_url().as_deref(),
          Some("https://cdn.discordapp.com/app-icons/1445160676522856458/abc123.png?size=128")
       );
+      assert_eq!(
+         game.cover_url().as_deref(),
+         Some("https://cdn.discordapp.com/app-icons/1445160676522856458/def456.png?size=512")
+      );
       let stored = game.stored();
-      assert!(stored.steam.is_empty() && stored.xbox.is_empty());
+      // The cover comes from the game list again, like the store IDs.
+      assert!(stored.steam.is_empty() && stored.xbox.is_empty() && stored.cover.is_empty());
+      assert_eq!(Game::default().cover_url(), None);
       assert_eq!(stored.name, game.name);
    }
 

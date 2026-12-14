@@ -806,6 +806,7 @@ fn detectable_list(list: &Value) -> Result<Vec<Game>, String> {
                .iter()
                .map(|id| id.to_ascii_uppercase())
                .collect(),
+            cover: field(item, "cover_image_hash"),
          };
          (valid_id(&game.id) && !game.name.is_empty()).then_some(game)
       })
@@ -829,6 +830,7 @@ async fn rpc_game(id: &str) -> Option<Game> {
       id: id.to_owned(),
       name: field(&data, "name"),
       icon: field(&data, "icon"),
+      cover: field(&data, "cover_image"),
       ..Game::default()
    })
 }

@@ -417,6 +417,9 @@ impl State {
          }
          out.steam.clone_from(&found.steam);
          out.xbox.clone_from(&found.xbox);
+         if out.cover.is_empty() {
+            out.cover.clone_from(&found.cover);
+         }
       }
       out
    }
@@ -561,6 +564,11 @@ impl State {
             .or_else(|| self.steam_poster(game).map(|url| self.small_poster(url)))
       {
          return Some((url, true));
+      }
+      // No store art: Discord's cover, else the placeholder (an empty
+      // address).
+      if self.posters {
+         return Some((game.cover_url().unwrap_or_default(), true));
       }
       game.icon_url().map(|url| (url, false))
    }

@@ -144,6 +144,23 @@ pub fn icon_tile(icon: &Icon, x: u32, y: u32, tiles: u32) -> Icon {
       other => other.clone(),
    }
 }
+/// One tile, at column `x` and row `y`, of a `cols` x `rows` placeholder
+/// for a game without art: a faint rounded box with a controller in its
+/// middle, like Discord's grey one. Each tile is a 20px icon (24 units) of
+/// the whole, so a gapless grid of them draws it.
+pub fn placeholder_tile(cols: u32, rows: u32, x: u32, y: u32) -> Icon {
+   let (width, height) = (f64::from(cols * 24), f64::from(rows * 24));
+   let scale = width.min(height) * 0.5 / 24.0;
+   // The controller (24 units, scaled) in the middle.
+   let glyph = 24.0 * scale;
+   let (left, top) = ((width - glyph) / 2.0, (height - glyph) / 2.0);
+   Icon::Svg(format!(
+      r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} 24 24"><rect width="{width}" height="{height}" rx="12" fill="#000" fill-opacity=".22"/><path transform="translate({left} {top}) scale({scale})" fill="#000" fill-opacity=".6" fill-rule="evenodd" d="{GAMEPAD}"/></svg>"##,
+      x * 24,
+      y * 24,
+   ))
+}
+
 fn logo(path: &str) -> Icon {
    Icon::Svg(format!(
       r##"{SVG_OPEN}<path fill="#000" d="{path}"/></svg>"##

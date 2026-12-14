@@ -101,7 +101,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="937" height="662" alt="image" src="https://github.com/user-attachments/assets/805d4319-8eed-4136-8dba-3bb618168d0f" />
 
-  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it). 
+  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it; for games on neither, like PlayStation exclusives, Discord's own cover, or a gray placeholder when there's none). 
   
   Each game gets the art of its standard edition, not an Ultimate edition or a DLC pack.
 
@@ -116,7 +116,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
   The **Links** pane opens the game's **Steam Store Page** or **XBOX Store Page**, its **Steam Community** hub, its **PCGamingWiki** page, and **Trailers on YouTube** in your browser.
 
-  Details come from Steam first, then the XBOX Store, then Discord. Games that aren't on either store still get a page, with what Discord knows about them.
+  Details come from Steam first, then the XBOX Store, then Discord. Games that aren't on either store (PlayStation exclusives, for example) still get a page, with what Discord knows about them: its cover where the poster goes, or a gray placeholder if it has none.
 
 <!-- 📸 SCREENSHOT C · The "View Game Page" button.
      Show: a recents tile (Grid layout) with Load / Remove and the "View Game Page" button under them. -->
@@ -243,7 +243,7 @@ The plugin doesn't ship any game art of its own. Everything you see is loaded fr
 | Picture | Source |
 |---|---|
 | **Square** game icons (search suggestions, recents, the preview card and notifications) | Discord's own app icons, from Discord's CDN (`cdn.discordapp.com`) |
-| **Poster** art (the tall covers in recents) | First the Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`); for games it doesn't have, Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`). Only for games Discord links to those stores; anything else falls back to Discord's square icon. |
+| **Poster** art (the tall covers in recents) | First the Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`); for games it doesn't have, Steam's public store data (`api.steampowered.com`, images from `shared.akamai.steamstatic.com`). Only for games Discord links to those stores; for anything else, Discord's own cover (`cdn.discordapp.com`), or a gray placeholder drawn by the plugin. |
 | **Box art** (your activity and the preview card, with any badge except Desktop) | The Xbox Store's public catalog (`displaycatalog.mp.microsoft.com`, images from `store-images.s-microsoft.com`), only for games Discord links to the Xbox Store. Discord then serves it to your friends through its own image proxy. Anything else keeps Discord's square icon. |
 | **Game Details** page (banner, poster, logo, screenshots, description and facts) | Steam's public store data (`store.steampowered.com`, `api.steampowered.com`, images from `shared.akamai.steamstatic.com`), with the logo's file name for newer games from `api.steamcmd.net`; for games Steam doesn't have, the XBOX Store's public catalog; and Discord's own app details. Blank logos are skipped. |
 | Platform logos (XBOX, PlayStation, Meta, Android, Apple, Steam) | [Simple Icons](https://simpleicons.org), released under CC0 and built into the plugin |

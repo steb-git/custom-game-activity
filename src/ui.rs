@@ -5,6 +5,7 @@ use crate::{
    icons::{
       icon,
       icon_tile,
+      placeholder_tile,
    },
    layout::{
       LABEL_LINE_PX,
@@ -349,6 +350,21 @@ pub fn big_icon(icon: &Icon, tiles: u32) -> Result<Node, String> {
             &node(STATIC, &Component::Icon(icon_tile(icon, x, y, tiles)))?,
             None,
          );
+      }
+      grid.insert(&line, None);
+   }
+   Ok(grid)
+}
+
+/// The placeholder for a game without art, `cols` x `rows` icons in size
+/// ([`placeholder_tile`]).
+pub fn placeholder(cols: u32, rows: u32) -> Result<Node, String> {
+   let grid = aligned_column(Space::None, Align::Center)?;
+   for y in 0..rows {
+      let line = row(Space::None)?;
+      for x in 0..cols {
+         let tile = placeholder_tile(cols, rows, x, y);
+         line.insert(&node(STATIC, &Component::Icon(tile))?, None);
       }
       grid.insert(&line, None);
    }
