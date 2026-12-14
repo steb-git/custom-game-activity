@@ -82,7 +82,7 @@ use crate::{
       detectable_games,
       fetch_box_art,
       fetch_portraits,
-      has_directory_page,
+      has_game_page,
       look_up,
    },
    strings::{
@@ -672,10 +672,10 @@ pub async fn handle(tag: u32, event: Event) {
    apply_now().await;
 }
 
-/// Discord's page for application `id`, opened inside Discord (Sunbird hands
-/// `discord://` links to the running client).
+/// Discord's game profile page for game `id`, opened inside Discord (Sunbird
+/// hands `discord://` links to the running client).
 fn game_page_url(id: &str) -> String {
-   format!("discord://-/application-directory/{id}")
+   format!("discord://-/games/{id}")
 }
 
 /// The recents group and place of the View Game Page button `tag`, if it
@@ -692,7 +692,7 @@ async fn open_game_page(tag: u32) {
    let Some(game) = page_slot(tag).and_then(|(base, at)| recent_at(base, at)) else {
       return;
    };
-   match has_directory_page(&game.id).await {
+   match has_game_page(&game.id).await {
       Ok(true) => {
          let url = game_page_url(&game.id);
          if let Err(err) = open_url(&url) {

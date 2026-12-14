@@ -1060,9 +1060,9 @@ fn tile(
       name.insert(&text(&second, TextStyle::Body)?, None);
    }
    item.insert(&name, None);
-   // Load and Remove side by side, View Game Page under them across their
-   // width (the column stretches it).
-   let controls = column(Space::Xs)?;
+   // Load and Remove side by side, View Game Page under them, both centred
+   // under the art.
+   let controls = aligned_column(Space::Xs, Align::Center)?;
    let line = row(Space::Xs)?;
    for button in buttons {
       line.insert(button, None);
