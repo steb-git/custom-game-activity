@@ -1638,7 +1638,12 @@ fn sources_note(details: &DetailsState<'_>) -> Result<Node, String> {
 }
 
 /// The poster, the info and the facts at a glance, in one frame like the
-/// top one, the tallest in the middle and the rest level with it.
+/// About how tall one of Discord's small buttons is, in pixels.
+const BUTTON_PX: u32 = 32;
+
+/// The poster, the info and the facts at a glance, in one frame like the
+/// top one, their tops level; Load and Remove under the poster, as wide as
+/// it.
 fn info_frame(
    game: &Game,
    art: Option<&(String, bool)>,
@@ -1646,32 +1651,47 @@ fn info_frame(
 ) -> Result<Node, String> {
    let (info, info_px) = details_info(game, details)?;
    let (glance, glance_px) = glance_pane(game, details)?;
-   let poster = aligned_column(Space::None, Align::Start)?;
-   let (art_w, art_h) = match art {
+   // Centred on each other: an icon (narrower) over the buttons.
+   let poster = aligned_column(Space::Sm, Align::Center)?;
+   let art_h = match art {
       Some((url, true)) => {
          poster.insert(
             &picture(url.clone(), DETAILS_POSTER_W, DETAILS_POSTER_H)?,
             None,
          );
-         (DETAILS_POSTER_W, DETAILS_POSTER_H)
+         DETAILS_POSTER_H
       },
       Some((url, false)) => {
          poster.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None);
-         (DETAILS_ICON, DETAILS_ICON)
+         DETAILS_ICON
       },
-      None => (DETAILS_ICON, 0),
+      None => 0,
    };
-   let (tall, top) = fit(info_px.max(glance_px).max(art_h));
+   let actions = [
+      (
+         DETAILS_LOAD,
+         "Load custom game activity",
+         ButtonStyle::Primary,
+      ),
+      (DETAILS_REMOVE, "Remove from recent", ButtonStyle::Secondary),
+   ];
+   for (tag, label, style) in actions {
+      poster.insert(
+         &details_button(tag, &padded_label(label, DETAILS_POSTER_W), style)?,
+         None,
+      );
+   }
+   let buttons = u32::try_from(actions.len()).unwrap_or(2);
+   let poster_px = art_h + (GAP_SM + BUTTON_PX) * buttons;
+   let (tall, top) = fit(info_px.max(glance_px).max(poster_px));
    // Centred between the frame's left line (on the edge of the piece before
    // the pane) and the divider (half a piece past the pane).
-   // The poster in the middle of its pane's height, however tall the info
-   // beside it runs (the other panes keep a shared top).
-   let poster_top = (tall * PIECE_PX).saturating_sub(art_h + 1) / 2;
-   let poster_pad = (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(art_w + PIECE_PX / 2) / 2;
+   let poster_pad =
+      (DETAILS_POSTER_PANE * PIECE_PX).saturating_sub(DETAILS_POSTER_W + PIECE_PX / 2) / 2;
    crate::ui::framed_split_aligned(
       &[
          (
-            pane(&lowered(&poster, poster_top)?, poster_pad)?,
+            pane(&lowered(&poster, top)?, poster_pad)?,
             DETAILS_POSTER_PANE,
          ),
          (pane(&lowered(&info, top)?, PANE_PAD)?, DETAILS_INFO_PANE),
@@ -1683,22 +1703,9 @@ fn info_frame(
    )
 }
 
-/// Load and Remove on the left, the store pages on the right, on one line.
-fn button_line(ready: Option<&Details>) -> Result<Node, String> {
-   let (actions, actions_px) = button_group(&[
-      (
-         DETAILS_LOAD,
-         "Load custom game activity",
-         ButtonStyle::Primary,
-         None,
-      ),
-      (
-         DETAILS_REMOVE,
-         "Remove from recent",
-         ButtonStyle::Secondary,
-         None,
-      ),
-   ])?;
+/// The store pages' buttons on the right of their own line, if the game is
+/// on a store.
+fn store_line(ready: Option<&Details>) -> Result<Option<Node>, String> {
    let mut stores = Vec::new();
    if let Some(details) = ready {
       if !details.steam_id.is_empty() {
@@ -1719,18 +1726,17 @@ fn button_line(ready: Option<&Details>) -> Result<Node, String> {
       }
    }
    if stores.is_empty() {
-      return unstretched(&actions);
+      return Ok(None);
    }
    let (pages, pages_px) = button_group(&stores)?;
-   spread(&actions, actions_px, &pages, pages_px)
+   spread(&spacer(0, 0)?, 0, &pages, pages_px).map(Some)
 }
-
 /// A game's details, in place of the menu's sections, laid out like a store
 /// page: Back on the right, its banner, its poster beside its logo, name,
 /// genres, facts and description and the store's facts at a glance, in one
-/// frame, its buttons (Load and Remove on the left, its store pages on the
-/// right), its stats, its screenshots, where it all came from, and a wide
-/// button back to the settings.
+/// frame with Load and Remove under the poster, its store pages' buttons, its
+/// stats, its screenshots, where it all came from, and a wide button back to
+/// the settings.
 fn details_view(
    game: &Game,
    art: Option<&(String, bool)>,
@@ -1765,7 +1771,9 @@ fn details_view(
    }
 
    view.insert(&info_frame(game, art, details)?, None);
-   view.insert(&button_line(ready)?, None);
+   if let Some(line) = store_line(ready)? {
+      view.insert(&line, None);
+   }
 
    view.insert(&frame_title("Your Stats")?, None);
    view.insert(&stats_frame(stats, standings)?, None);
