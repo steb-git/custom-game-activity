@@ -548,9 +548,10 @@ fn slot(tag: u32, base: u32, len: usize) -> Option<usize> {
 
 /// What a press, toggle or typing on the menu does.
 pub async fn handle(tag: u32, event: Event) {
-   // Whether the event may have changed what friends see. Typing in a box
-   // and closing the menu don't: an apply after them would clear a failed
-   // apply's message, and could start status switches nobody asked for.
+   // Whether the event may have changed what friends see. Typing in a box,
+   // opening or closing the menu and the recents' Layout and Art switches
+   // don't: an apply after them would clear a failed apply's message, and
+   // could start status switches nobody asked for.
    let changed = match (tag, event) {
       (ROOT, Event::Dismissed) => {
          // Dropped outside `with`, like in `show_page`.
@@ -558,9 +559,10 @@ pub async fn handle(tag: u32, event: Event) {
          drop(page);
          false
       },
+      // Opening the menu applies box art it finds by itself.
       (ACCOUNT_BUTTON, Event::Press) => {
          show_page().await;
-         true
+         false
       },
       (ENABLED, Event::Toggled(on)) => {
          set_enabled(on);
@@ -614,11 +616,11 @@ pub async fn handle(tag: u32, event: Event) {
       },
       (VIEW_SWITCH, Event::Input(value)) => {
          set_view(value != VIEW_LIST);
-         true
+         false
       },
       (ART_SWITCH, Event::Input(value)) => {
          set_art(value != ART_SQUARE).await;
-         true
+         false
       },
       (ACTIVITY_ART_SWITCH, Event::Input(value)) => {
          set_activity_art(value != ACTIVITY_ICON);

@@ -54,6 +54,7 @@ use crate::{
    menu::{
       account_button,
       define_settings,
+      keep_account_button,
       refresh_account,
       refresh_page,
    },
@@ -118,7 +119,7 @@ const REPO: &str = "github.com/steb-git/custom-game-activity";
 /// Where the plugin works, one short line (a long one runs off the page).
 const WORKS_ON: &str = "Works on Windows, macOS & Linux. Not on Android or iOS yet.";
 /// The Discord build the plugin was last tested on.
-const TESTED_DISCORD: &str = "v2.0.1000825";
+const TESTED_DISCORD: &str = "v2.0.100825";
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -136,6 +137,8 @@ const DEFER_APPLY: u32 = 1;
 const DEFER_TIMER: u32 = 2;
 /// The recents' posters, after a pick.
 const DEFER_POSTERS: u32 = 3;
+/// The account bar button, when start couldn't put it up.
+const DEFER_ACCOUNT: u32 = 4;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -195,13 +198,16 @@ impl Plugin for CustomGameActivity {
          apply_error: None,
          last_switch: 0,
          posters_failed_at: 0,
-         account: account_button(PAGE_TITLE),
+         account: account_button(PAGE_TITLE).ok(),
          account_shown: PAGE_TITLE.to_owned(),
       }));
       refresh_account();
       // Anything that needs the network waits for after start, so a slow
       // one doesn't hold it up.
       defer(DEFER_START, 0);
+      if with(|state| state.account.is_none()).unwrap_or(false) {
+         defer(DEFER_ACCOUNT, 0);
+      }
       Ok(())
    }
 
@@ -214,6 +220,7 @@ impl Plugin for CustomGameActivity {
             fetch_portraits().await;
             refresh_page();
          },
+         DEFER_ACCOUNT => keep_account_button().await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }

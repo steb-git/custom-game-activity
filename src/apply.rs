@@ -138,7 +138,6 @@ pub async fn apply_now() {
             None
          } else {
             state.applying = true;
-            state.apply_error = None;
             Some(true)
          }
       });
@@ -148,6 +147,22 @@ pub async fn apply_now() {
          _ => return,
       }
    }
+   // Nothing to show: no "Applying…" flash, just the "applied" banner a
+   // change may be waiting for (and a failure's message cleared, as the
+   // profile is right now).
+   if !out_of_date() {
+      let redraw = with(|state| {
+         state.applying = false;
+         state.apply_error.take().is_some() || state.announce
+      })
+      .unwrap_or(false);
+      announce_applied();
+      if redraw {
+         refresh_page();
+      }
+      return;
+   }
+   with(|state| state.apply_error = None);
    refresh_page();
    let mut failures = 0;
    let mut ended = false;

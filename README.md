@@ -53,7 +53,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 > [!WARNING]
 > **Which Discord version?**
 >
-> Version 2.0 is only tested on Discord **v2.0.1000825**. On other versions, the quick settings joystick in your account bar may not show up. If it's missing, open the menu from the plugin's settings instead: **Sunbird Settings** > **Plugins** > **Custom Game Activity** > **Open menu**.
+> Version 2.0 is only tested on Discord **v2.0.100825**. On other versions, the quick settings joystick in your account bar may not show up. If it's missing, open the menu from the plugin's settings instead: **Sunbird Settings** > **Plugins** > **Custom Game Activity** > **Open menu**.
 ---
 
 ## *b-but what does it even do?*

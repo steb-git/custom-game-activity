@@ -73,7 +73,10 @@ use crate::{
    stores::BoxArt,
    strings::elapsed,
    sunbird::plugin::{
-      host::now,
+      host::{
+         now,
+         sleep,
+      },
       log::{
          Level,
          write,
@@ -1188,23 +1191,53 @@ pub fn refresh_account() {
    // Taken down and put up outside `with`: both call into the host.
    drop(old);
    let fresh = account_button(&label);
-   with(|state| state.account = fresh);
+   if let Err(err) = &fresh {
+      write(Level::Info, &format!("account bar button lost: {err}"));
+   }
+   with(|state| state.account = fresh.ok());
 }
 
-pub fn account_button(label: &str) -> Option<(Node, Mounted)> {
+/// The account bar's button, mounted; `Err` says why it couldn't be.
+pub fn account_button(label: &str) -> Result<(Node, Mounted), String> {
    let button = node(
       ACCOUNT_BUTTON,
       &button_component(label, Some(JOYSTICK), ButtonStyle::Icon, false),
-   )
-   .ok()?;
-   match mount(Slot::AccountActions.name(), &button) {
-      Ok(mounted) => Some((button, mounted)),
-      Err(err) => {
-         write(
-            Level::Info,
-            &format!("no account bar button: {}", err.name()),
-         );
-         None
-      },
+   )?;
+   let mounted =
+      mount(Slot::AccountActions.name(), &button).map_err(|err| err.name().to_owned())?;
+   Ok((button, mounted))
+}
+
+/// How often the account bar button is tried again while Sunbird refuses it.
+const ACCOUNT_RETRY_MS: u32 = 2000;
+/// How long it's tried: the bar only takes buttons once Discord has drawn the
+/// user panel, which waits for sign-in and can come well after start.
+const ACCOUNT_TRIES: u32 = 300;
+
+/// Puts up the account bar button if start couldn't: Sunbird refuses it until
+/// Discord has drawn the user panel, which newer Discord builds do later.
+/// Gives up after [`ACCOUNT_TRIES`]; the menu stays open-able from the
+/// plugin's settings.
+pub async fn keep_account_button() {
+   let mut last = String::new();
+   for _ in 0..ACCOUNT_TRIES {
+      let Some(label) =
+         with(|state| state.account.is_none().then(|| account_label(state))).flatten()
+      else {
+         return;
+      };
+      match account_button(&label) {
+         Ok(fresh) => {
+            with(|state| {
+               state.account = Some(fresh);
+               state.account_shown = label;
+            });
+            write(Level::Debug, "account bar button up");
+            return;
+         },
+         Err(err) => last = err,
+      }
+      sleep(ACCOUNT_RETRY_MS).await;
    }
+   write(Level::Info, &format!("no account bar button: {last}"));
 }
