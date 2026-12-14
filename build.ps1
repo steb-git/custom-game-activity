@@ -109,7 +109,7 @@ Copy-Item (Join-Path $pack "Cargo.lock") (Join-Path $root "Cargo.lock") -Force
 # kept there beside the newer ones): Sunbird keeps an index it read until the
 # catalog is refreshed, and a url to a file each release replaces would then
 # fetch a newer .wasm that doesn't match the old sha256. Upload both .wasm
-# files and external.json.
+# files (the versioned one is in dist\catalog) and external.json.
 $version = (Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $wasm = Join-Path $root "dist\custom-game-activity.wasm"
 $index = @(
@@ -124,5 +124,9 @@ $index = @(
 )
 $json = ConvertTo-Json -InputObject $index -Depth 3
 [IO.File]::WriteAllText((Join-Path $root "dist\external.json"), $json + "`n")
-Copy-Item $wasm (Join-Path $root "dist\custom-game-activity-$version.wasm") -Force
+# In its own folder: installed by hand (+File), Sunbird names a plugin after
+# its file, so this copy would install as a second plugin, custom-game-activity-<version>.
+$catalog = Join-Path $root "dist\catalog"
+New-Item -ItemType Directory -Force $catalog | Out-Null
+Copy-Item $wasm (Join-Path $catalog "custom-game-activity-$version.wasm") -Force
 Write-Host "Built $wasm and dist\external.json"
