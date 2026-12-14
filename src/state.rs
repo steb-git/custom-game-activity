@@ -525,6 +525,14 @@ impl State {
       }
    }
 
+   /// A tall poster for `game`, whatever the recents' Art switch says: the
+   /// Xbox Store's, else Steam's, if they're known.
+   pub fn portrait(&self, game: &Game) -> Option<String> {
+      self
+         .xbox_art(game, true)
+         .or_else(|| self.steam_poster(game).map(|url| self.small_poster(url)))
+   }
+
    /// The art for `game` and whether it's a portrait: with posters on, the
    /// Xbox Store's poster, else Steam's; else Discord's square icon.
    pub fn poster(&self, game: &Game) -> Option<(String, bool)> {

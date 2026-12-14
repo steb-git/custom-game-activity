@@ -162,7 +162,9 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
    // Whether the Xbox Store is needed for more than its store page button:
    // its details, or its banner. Only then does a failure there make the
    // lookup worth repeating.
-   let needed = details.as_ref().is_none_or(|found| found.banner.is_empty());
+   let needed = details
+      .as_ref()
+      .is_none_or(|found| found.banner.is_empty() || found.poster.is_empty());
    let xbox = if game.xbox.is_empty() {
       None
    } else {
@@ -184,12 +186,21 @@ pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
    // The Xbox Store's details when Steam has none, or just its banner when
    // Steam has no banner.
    if let Some(id) = &xbox
-      && details.as_ref().is_none_or(|found| found.banner.is_empty())
+      && details
+         .as_ref()
+         .is_none_or(|found| found.banner.is_empty() || found.poster.is_empty())
    {
       match xbox_details(id).await {
          Ok(Some(found)) => {
             match &mut details {
-               Some(steam) => steam.banner = found.banner,
+               Some(steam) => {
+                  if steam.banner.is_empty() {
+                     steam.banner = found.banner;
+                  }
+                  if steam.poster.is_empty() {
+                     steam.poster = found.poster;
+                  }
+               },
                None => details = Some(found),
             }
          },
@@ -294,10 +305,11 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
    let released = info
       .get("release_date")
       .map_or_default(|date| field(&date, "date"));
-   let (banner, banner_error) = match steam_banner(id).await {
-      Ok(banner) => (banner.unwrap_or_default(), None),
-      Err(err) => (String::new(), Some(err)),
+   let ((banner, poster), banner_error) = match steam_art(id).await {
+      Ok(art) => (art, None),
+      Err(err) => ((String::new(), String::new()), Some(err)),
    };
+   let glance = steam_glance(&info);
    let details = Details {
       description: plain_text(&field(&info, "short_description")),
       developer: names("developers"),
@@ -306,6 +318,8 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
       genres,
       screenshots,
       banner,
+      poster,
+      glance,
       steam_id: id.to_owned(),
       xbox_id: String::new(),
       source: "Steam",
@@ -313,8 +327,59 @@ async fn steam_details(id: &str) -> Result<Option<(Details, Option<String>)>, St
    Ok(Some((details, banner_error)))
 }
 
-/// Steam's wide library banner for app `id` (1920x620), if it has one.
-async fn steam_banner(id: &str) -> Result<Option<String>, String> {
+/// Steam's facts at a glance for an app's details `info`: its score,
+/// reviews, achievements, platforms and price, those it has.
+fn steam_glance(info: &Value) -> Vec<(String, String)> {
+   let mut glance = Vec::new();
+   if let Some(score) = info
+      .get("metacritic")
+      .and_then(|m| m.get("score"))
+      .and_then(|s| s.unsigned())
+   {
+      glance.push(("Metacritic".to_owned(), score.to_string()));
+   }
+   if let Some(total) = info
+      .get("recommendations")
+      .and_then(|r| r.get("total"))
+      .and_then(|t| t.unsigned())
+   {
+      glance.push(("Steam reviews".to_owned(), thousands(total)));
+   }
+   if let Some(total) = info
+      .get("achievements")
+      .and_then(|a| a.get("total"))
+      .and_then(|t| t.unsigned())
+      .filter(|&total| total > 0)
+   {
+      glance.push(("Achievements".to_owned(), total.to_string()));
+   }
+   let platforms = info.get("platforms").map_or_default(|p| {
+      [("windows", "Windows"), ("mac", "macOS"), ("linux", "Linux")]
+         .iter()
+         .filter(|(key, _)| p.get(key).and_then(|on| on.boolean()) == Some(true))
+         .map(|(_, name)| *name)
+         .collect::<Vec<_>>()
+         .join(", ")
+   });
+   if !platforms.is_empty() {
+      glance.push(("Platforms".to_owned(), platforms));
+   }
+   let price = if info.get("is_free").and_then(|f| f.boolean()) == Some(true) {
+      "Free to play".to_owned()
+   } else {
+      info
+         .get("price_overview")
+         .map_or_default(|p| field(&p, "final_formatted"))
+   };
+   if !price.is_empty() {
+      glance.push(("Price".to_owned(), price));
+   }
+   glance
+}
+
+/// Steam's wide library banner (1920x620) and tall library poster (300x450)
+/// for app `id`, each empty if it has none.
+async fn steam_art(id: &str) -> Result<(String, String), String> {
    let input = format!(r#"{{"ids":[{{"appid":{id}}}],{STEAM_REQUEST}}}"#);
    let url = format!("{STEAM_ITEMS}?input_json={}", url_encode(&input));
    let data = get_json(url).await?;
@@ -324,16 +389,37 @@ async fn steam_banner(id: &str) -> Result<Option<String>, String> {
       .and_then(|items| items.items().into_iter().next())
       .and_then(|item| item.get("assets"))
    else {
-      return Ok(None);
+      return Ok((String::new(), String::new()));
    };
    let format = field(&assets, "asset_url_format");
-   let hero = field(&assets, "library_hero");
-   let usable = format.contains("${FILENAME}")
-      && !hero.is_empty()
-      && ![&format, &hero]
-         .iter()
-         .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'));
-   Ok(usable.then(|| format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &hero))))
+   // A path under Steam's asset host, like "steam/apps/730/${FILENAME}?t=…".
+   let art = |key: &str| {
+      let file = field(&assets, key);
+      let usable = format.contains("${FILENAME}")
+         && !file.is_empty()
+         && ![&format, &file]
+            .iter()
+            .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'));
+      if usable {
+         format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &file))
+      } else {
+         String::new()
+      }
+   };
+   Ok((art("library_hero"), art("library_capsule")))
+}
+
+/// `n` with thousands separated by commas: "164,228".
+fn thousands(n: u64) -> String {
+   let digits = n.to_string();
+   let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+   for (at, ch) in digits.chars().enumerate() {
+      if at > 0 && (digits.len() - at) % 3 == 0 {
+         out.push(',');
+      }
+      out.push(ch);
+   }
+   out
 }
 
 /// `game`'s Xbox Store product that's the game itself, if one is.
@@ -362,6 +448,63 @@ async fn pick_xbox(game: &Game) -> Result<Option<String>, String> {
    })
    .flatten();
    Ok(picked.filter(|id| safe(id)))
+}
+
+/// The Xbox Store's facts at a glance for `product` (and its US `market`):
+/// its rating, age rating and features, those it has.
+fn xbox_glance(product: &Value, market: Option<&Value>) -> Vec<(String, String)> {
+   let mut glance = Vec::new();
+   if let Some(all_time) = market.and_then(|market| {
+      market
+         .get("UsageData")
+         .map_or_default(|usage| usage.items())
+         .into_iter()
+         .find(|usage| field(usage, "AggregateTimeSpan") == "AllTime")
+   }) {
+      let average = all_time.get("AverageRating").and_then(|a| a.number());
+      let count = all_time
+         .get("RatingCount")
+         .and_then(|c| c.unsigned())
+         .unwrap_or(0);
+      if let Some(average) = average.filter(|_| count > 0) {
+         glance.push((
+            "Xbox rating".to_owned(),
+            format!("{average:.1} ★ ({})", thousands(count)),
+         ));
+      }
+   }
+   if let Some(esrb) = market.and_then(|market| {
+      market
+         .get("ContentRatings")
+         .map_or_default(|ratings| ratings.items())
+         .into_iter()
+         .find(|rating| field(rating, "RatingSystem") == "ESRB")
+         .map(|rating| field(&rating, "RatingId"))
+   }) && let Some(age) = esrb.strip_prefix("ESRB:").filter(|age| !age.is_empty())
+   {
+      glance.push(("Age rating".to_owned(), format!("ESRB {age}")));
+   }
+   let attributes = product
+      .get("Properties")
+      .and_then(|p| p.get("Attributes"))
+      .map_or_default(|list| list.items())
+      .iter()
+      .map(|attribute| field(attribute, "Name"))
+      .collect::<Vec<_>>();
+   let features = [
+      ("XblOnlineMultiPlayer", "Online multiplayer"),
+      ("XblCrossPlatformMultiPlayer", "Cross-platform"),
+      ("Capability4k", "4K"),
+      ("XblCloudSaves", "Cloud saves"),
+   ]
+   .iter()
+   .filter(|(key, _)| attributes.iter().any(|name| name == key))
+   .map(|(_, name)| *name)
+   .collect::<Vec<_>>();
+   if !features.is_empty() {
+      glance.push(("Features".to_owned(), features.join(", ")));
+   }
+   glance
 }
 
 /// The Xbox Store's details for product `id`.
@@ -413,10 +556,16 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       .chain(uris("TitledHeroArt"))
       .next()
       .map_or_default(|uri| format!("https:{uri}?w=1200&h=387&mode=crop&q=80"));
-   let released = product
+   let poster = uris("Poster")
+      .next()
+      .map_or_default(|uri| format!("https:{uri}?w=320&h=480&q=80"));
+   let market = product
       .get("MarketProperties")
-      .and_then(|m| m.items().into_iter().next())
-      .map_or_default(|market| short_date(&field(&market, "OriginalReleaseDate")));
+      .and_then(|m| m.items().into_iter().next());
+   let released = market
+      .as_ref()
+      .map_or_default(|market| short_date(&field(market, "OriginalReleaseDate")));
+   let glance = xbox_glance(&product, market.as_ref());
    let genres = product.get("Properties").map_or_default(|p| {
       let list = p
          .get("Categories")
@@ -438,6 +587,8 @@ async fn xbox_details(id: &str) -> Result<Option<Details>, String> {
       genres,
       screenshots,
       banner,
+      poster,
+      glance,
       steam_id: String::new(),
       xbox_id: id.to_owned(),
       source: "Xbox Store",

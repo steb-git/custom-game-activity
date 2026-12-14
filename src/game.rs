@@ -76,6 +76,11 @@ pub struct Details {
    pub screenshots: Vec<String>,
    /// A wide banner in the view's shape (about 3.1:1), or empty.
    pub banner:      String,
+   /// A tall 2:3 poster, or empty.
+   pub poster:      String,
+   /// The store's facts at a glance (score, reviews, price, ...), as label
+   /// and value, those it has.
+   pub glance:      Vec<(String, String)>,
    /// The game's Steam app and Xbox Store product, for their store pages,
    /// or empty.
    pub steam_id:    String,

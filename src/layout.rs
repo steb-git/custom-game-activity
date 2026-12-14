@@ -252,16 +252,17 @@ pub fn tile_lines(name: &str) -> (String, String) {
 
 /// The details view's frames, in pieces, each the same 46 wide as the top
 /// frame (so they line up with the menu's margins): two corners, a divider
-/// between panes, and the panes. The icon's pane and the info's beside it;
-/// the stats' three panes; the screenshots' one.
-pub const DETAILS_ICON_PANE: u32 = 8;
-pub const DETAILS_INFO_PANE: u32 = LIVE_PANE + STATUS_PANE - DETAILS_ICON_PANE;
+/// between panes, and the panes. The poster's pane, the info's and the "at
+/// a glance" facts' beside it; the stats' three panes; the screenshots' one.
+pub const DETAILS_POSTER_PANE: u32 = 9;
+pub const GLANCE_PANE: u32 = 9;
+pub const DETAILS_INFO_PANE: u32 = LIVE_PANE + STATUS_PANE - DETAILS_POSTER_PANE - GLANCE_PANE - 1;
 pub const STAT_PANES: [u32; 3] = [14, 14, 14];
 pub const SHOTS_PANE: u32 = LIVE_PANE + STATUS_PANE + 1;
 /// The top frame's width in pieces, which those match.
 const FRAME_PIECES: u32 = LIVE_PANE + STATUS_PANE + 3;
 const _: () = assert!(
-   DETAILS_ICON_PANE + DETAILS_INFO_PANE + 3 == FRAME_PIECES
+   DETAILS_POSTER_PANE + DETAILS_INFO_PANE + GLANCE_PANE + 4 == FRAME_PIECES
       && STAT_PANES[0] + STAT_PANES[1] + STAT_PANES[2] + 4 == FRAME_PIECES
       && SHOTS_PANE + 2 == FRAME_PIECES
 );
@@ -293,8 +294,36 @@ pub fn pill_px(label: &str) -> u32 {
 }
 /// How many lines of a game's description the details view shows.
 pub const DETAILS_LINES: usize = 6;
-/// The game's icon in the details view.
+/// The game's poster in the details view (2:3), and its icon when it has
+/// no poster.
+pub const DETAILS_POSTER_W: u32 = 160;
+pub const DETAILS_POSTER_H: u32 = 240;
 pub const DETAILS_ICON: u32 = 128;
+/// How wide the "at a glance" pane's text may run, in pixels.
+pub const GLANCE_TEXT_PX: u32 = GLANCE_PANE * PIECE_PX - STATUS_X - 8;
+
+/// About how wide `label` is drawn as a heading (17px against body text's
+/// 13.5px), in pixels.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "a small pixel count"
+)]
+pub fn heading_px(label: &str) -> u32 {
+   (width_px(label) * 34.0 / 27.0) as u32 + 4
+}
+
+/// About how wide one of Discord's small buttons labelled `label` is, in
+/// pixels: its text (a little bolder than body text) and padding, 60 at
+/// least. Measured: Load 60, Remove 72, "Xbox Store Page" 123.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "a small pixel count"
+)]
+pub fn button_px(label: &str) -> u32 {
+   ((width_px(label) * 1.05) as u32 + 25).max(60)
+}
 /// Its screenshots: up to four in a row, 16:9.
 pub const SCREENSHOTS: usize = 4;
 pub const SCREENSHOT_W: u32 = 200;
@@ -483,6 +512,20 @@ mod tests {
       let wide = wrap(&"游".repeat(40), 200, 10);
       assert!(wide.lines().all(fits_room));
       assert!(room / (2.0 * UNIT_PX) >= wide.lines().next().unwrap().chars().count() as f32);
+   }
+
+   #[test]
+   fn button_widths_match_discords() {
+      // Measured in Discord: Load 60 (its minimum), Remove 72, "Xbox Store
+      // Page" 123.
+      assert_eq!(button_px("Load"), 60);
+      assert!(
+         button_px("Remove").abs_diff(72) <= 5,
+         "{}",
+         button_px("Remove")
+      );
+      let store = button_px("Xbox Store Page");
+      assert!(store.abs_diff(123) <= 6, "{store}");
    }
 
    #[test]
