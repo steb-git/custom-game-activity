@@ -82,9 +82,117 @@ pub fn elapsed(ms: u64) -> String {
    }
 }
 
+/// A store's description as plain text: tags dropped, the common entities
+/// (`&amp;`, `&quot;`, `&#39;`, ...) turned back into characters, and runs of
+/// spaces and line breaks made single spaces.
+pub fn plain_text(html: &str) -> String {
+   let mut out = String::with_capacity(html.len());
+   let mut rest = html;
+   while let Some(at) = rest.find(['<', '&']) {
+      out.push_str(&rest[..at]);
+      rest = &rest[at..];
+      if rest.starts_with('<') {
+         // A tag reads as a space, so "a<br>b" stays two words.
+         match rest.find('>') {
+            Some(end) => {
+               out.push(' ');
+               rest = &rest[end + 1..];
+            },
+            None => {
+               rest = "";
+            },
+         }
+         continue;
+      }
+      let entity = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+         let name = &rest[1..end];
+         let ch = match name {
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "nbsp" => Some(' '),
+            _ => {
+               name
+                  .strip_prefix("#x")
+                  .or_else(|| name.strip_prefix("#X"))
+                  .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                  .or_else(|| name.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                  .and_then(char::from_u32)
+            },
+         };
+         ch.map(|ch| (ch, end))
+      });
+      if let Some((ch, end)) = entity {
+         out.push(ch);
+         rest = &rest[end + 1..];
+      } else {
+         out.push('&');
+         rest = &rest[1..];
+      }
+   }
+   out.push_str(rest);
+   out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// "Nov 15, 2021" from an ISO date like "2021-11-15T18:00:00Z", as Steam
+/// writes its own; empty for anything else, and for placeholder dates
+/// before 1970 that stores give games without one.
+pub fn short_date(iso: &str) -> String {
+   const MONTHS: [&str; 12] = [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+   ];
+   let mut parts = iso.get(..10).unwrap_or_default().split('-');
+   let (Some(year), Some(month), Some(day), None) =
+      (parts.next(), parts.next(), parts.next(), parts.next())
+   else {
+      return String::new();
+   };
+   let (Ok(year), Ok(month), Ok(day)) = (
+      year.parse::<u32>(),
+      month.parse::<usize>(),
+      day.parse::<u32>(),
+   ) else {
+      return String::new();
+   };
+   match MONTHS.get(month.wrapping_sub(1)) {
+      Some(name) if year >= 1970 && (1..=31).contains(&day) => format!("{name} {day}, {year}"),
+      _ => String::new(),
+   }
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn plain_text_drops_html() {
+      assert_eq!(plain_text("Halo"), "Halo");
+      assert_eq!(
+         plain_text("Tom Clancy&#39;s &quot;Rainbow&quot; &amp; more"),
+         "Tom Clancy's \"Rainbow\" & more"
+      );
+      assert_eq!(plain_text("one<br>two <b>three</b>"), "one two three");
+      assert_eq!(plain_text("a &#x2014; b&nbsp;c"), "a \u{2014} b c");
+      // Not entities: kept as they are.
+      assert_eq!(plain_text("R&D & co; AT&T"), "R&D & co; AT&T");
+      assert_eq!(plain_text("&bogus; &#xZZ;"), "&bogus; &#xZZ;");
+      // An unclosed tag drops the rest.
+      assert_eq!(plain_text("text <img src"), "text");
+      assert_eq!(plain_text("  lots \n\n of   space "), "lots of space");
+   }
+
+   #[test]
+   fn short_date_reads_like_steam() {
+      assert_eq!(short_date("2021-11-15T18:00:00.0000000Z"), "Nov 15, 2021");
+      assert_eq!(short_date("2024-02-20"), "Feb 20, 2024");
+      assert_eq!(short_date("1753-01-01T00:00:00Z"), "");
+      assert_eq!(short_date("2021-13-01"), "");
+      assert_eq!(short_date("2021-00-01"), "");
+      assert_eq!(short_date("soon"), "");
+      assert_eq!(short_date(""), "");
+   }
 
    #[test]
    fn quote_escapes_json() {

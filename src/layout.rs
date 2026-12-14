@@ -249,6 +249,84 @@ pub fn tile_lines(name: &str) -> (String, String) {
    };
    (first, second)
 }
+
+/// How wide the details view's text runs, in pixels: the menu (about 910px)
+/// less the poster beside it and a little room.
+pub const DETAILS_TEXT_PX: u32 = 640;
+/// The same room for the game's name, drawn as a heading (17px against body
+/// text's 13.5px, so each letter is wider than `width_px` reckons).
+pub const DETAILS_HEADING_PX: u32 = DETAILS_TEXT_PX * 27 / 34;
+/// How wide a fact's value (developer, genres, ...) may run beside its
+/// label, in pixels.
+pub const FACT_PX: u32 = 520;
+/// How many lines of a game's description the details view shows.
+pub const DETAILS_LINES: usize = 7;
+/// The details view's poster, twice a recents tile's.
+pub const DETAILS_POSTER_W: u32 = POSTER_W * 2;
+pub const DETAILS_POSTER_H: u32 = POSTER_H * 2;
+/// Its square art, for a game with no poster.
+pub const DETAILS_ICON: u32 = 128;
+/// Its screenshots: up to four in a row, 16:9.
+pub const SCREENSHOTS: usize = 4;
+pub const SCREENSHOT_W: u32 = 200;
+pub const SCREENSHOT_H: u32 = 113;
+
+/// `text` broken into lines at most `width` pixels wide (Sunbird's text
+/// doesn't wrap by itself), between words where it can and inside a word
+/// too long for a line, `max_lines` at most: past them the last line is cut
+/// short with "…". The lines are joined with `\n`.
+#[expect(
+   clippy::cast_precision_loss,
+   reason = "a pixel count, far under f32's range"
+)]
+pub fn wrap(text: &str, width: u32, max_lines: usize) -> String {
+   let room = width as f32;
+   let mut lines: Vec<String> = Vec::new();
+   let mut line = String::new();
+   let mut words = text
+      .split_whitespace()
+      .map(str::to_owned)
+      .collect::<Vec<_>>();
+   words.reverse();
+   let mut cut = false;
+   while let Some(word) = words.pop() {
+      let tried = if line.is_empty() {
+         word.clone()
+      } else {
+         format!("{line} {word}")
+      };
+      if width_px(&tried) <= room {
+         line = tried;
+         continue;
+      }
+      if line.is_empty() {
+         // One word wider than a line: as much as fits, the rest goes on.
+         let head = prefix_within(&word, room);
+         let head = if head.is_empty() {
+            word.chars().take(1).collect()
+         } else {
+            head
+         };
+         words.push(word[head.len()..].to_owned());
+         line = head;
+      } else {
+         words.push(word);
+      }
+      lines.push(std::mem::take(&mut line));
+      if lines.len() == max_lines {
+         cut = !words.iter().all(String::is_empty);
+         break;
+      }
+   }
+   if !line.is_empty() && lines.len() < max_lines {
+      lines.push(line);
+   }
+   if cut && let Some(last) = lines.last_mut() {
+      let short = prefix_within(last, room - width_px("…"));
+      *last = format!("{}…", short.trim_end());
+   }
+   lines.join("\n")
+}
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -341,6 +419,41 @@ mod tests {
          tile_lines("  Halo   Infinite "),
          ("Halo Infinite".to_owned(), String::new())
       );
+   }
+
+   #[test]
+   #[expect(clippy::cast_precision_loss, reason = "a pixel count")]
+   fn descriptions_wrap_to_the_width() {
+      let room = 200.0;
+      let fits_room = |line: &str| width_px(line) <= room;
+      // Short text: one line, as it was (extra spaces dropped).
+      assert_eq!(wrap("A  short line ", 200, 3), "A short line");
+      assert_eq!(wrap("", 200, 3), "");
+      // Long text: broken between words, every line fits, no words lost.
+      let text = "The poker roguelike. Balatro is a hypnotically satisfying deckbuilder where you \
+                  play illegal poker hands.";
+      let wrapped = wrap(text, 200, 10);
+      assert!(wrapped.lines().count() > 1);
+      assert!(wrapped.lines().all(fits_room), "{wrapped}");
+      assert_eq!(
+         wrapped.split_whitespace().collect::<Vec<_>>(),
+         text.split_whitespace().collect::<Vec<_>>()
+      );
+      // Past the line limit: cut short with "…", the last line still fits.
+      let cut = wrap(&"word ".repeat(200), 200, 3);
+      assert_eq!(cut.lines().count(), 3);
+      assert!(cut.ends_with('…') && cut.lines().all(fits_room), "{cut}");
+      // Exactly filling the limit isn't cut.
+      assert!(!wrap("one two", 200, 1).ends_with('…'));
+      // A word wider than a line is broken inside it, losing nothing.
+      let long = "a".repeat(100);
+      let broken = wrap(&long, 200, 10);
+      assert!(broken.lines().count() > 1 && broken.lines().all(fits_room));
+      assert_eq!(broken.replace('\n', ""), long);
+      // Wide characters count about twice.
+      let wide = wrap(&"游".repeat(40), 200, 10);
+      assert!(wide.lines().all(fits_room));
+      assert!(room / (2.0 * UNIT_PX) >= wide.lines().next().unwrap().chars().count() as f32);
    }
 
    #[test]

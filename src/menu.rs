@@ -12,7 +12,10 @@ use crate::{
    TESTED_DISCORD,
    WORKS_ON,
    banners::shown_name,
-   game::Game,
+   game::{
+      Details,
+      Game,
+   },
    icons::{
       CLOCK,
       GAMEPAD,
@@ -30,6 +33,13 @@ use crate::{
    },
    layout::{
       CARD_ART,
+      DETAILS_HEADING_PX,
+      DETAILS_ICON,
+      DETAILS_LINES,
+      DETAILS_POSTER_H,
+      DETAILS_POSTER_W,
+      DETAILS_TEXT_PX,
+      FACT_PX,
       GREEN,
       GREY,
       LIVE_PANE,
@@ -42,6 +52,9 @@ use crate::{
       PREVIEW_PILL,
       RECENTS,
       RED,
+      SCREENSHOT_H,
+      SCREENSHOT_W,
+      SCREENSHOTS,
       STATUS_LABEL_W,
       STATUS_PANE,
       STATUS_X,
@@ -52,6 +65,7 @@ use crate::{
       result_name,
       result_rows,
       tile_lines,
+      wrap,
    },
    platform::{
       PLATFORMS,
@@ -164,13 +178,18 @@ pub const VIEW_SWITCH: u32 = 12;
 pub const ART_SWITCH: u32 = 13;
 /// What the activity itself shows: the game's icon or its store box art.
 pub const ACTIVITY_ART_SWITCH: u32 = 14;
+/// The details view's Back, Load and Remove buttons.
+pub const DETAILS_BACK: u32 = 15;
+pub const DETAILS_LOAD: u32 = 16;
+pub const DETAILS_REMOVE: u32 = 17;
 /// One per entry of [`PLATFORMS`].
 pub const PLATFORM_BASE: u32 = 20;
 /// One per prediction under the search box.
 pub const PREDICT_BASE: u32 = 40;
 /// Load buttons: one per recent custom game, then one per recent game
 /// actually played. Remove buttons follow at `REMOVE_OFFSET` past them,
-/// and View Game Page buttons at `PAGE_OFFSET`.
+/// and View Game Page buttons (which show the game's details) at
+/// `PAGE_OFFSET`.
 pub const RECENT_BASE: u32 = 60;
 pub const PLAYED_BASE: u32 = 80;
 pub const REMOVE_OFFSET: u32 = 100;
@@ -761,14 +780,24 @@ pub fn open(generation: u64) -> Result<(), String> {
       }),
    )?;
 
+   // Every section goes in `body`, so the details view can take its place
+   // and give it back as it was.
+   let body = node(
+      STATIC,
+      &Component::Column(Stack {
+         gap:   Space::Lg,
+         align: Align::Stretch,
+         wrap:  false,
+      }),
+   )?;
    let top = now_playing(&menu)?;
-   root.insert(&top.block, None);
-   root.insert(&node(STATIC, &Component::Divider)?, None);
+   body.insert(&top.block, None);
+   body.insert(&node(STATIC, &Component::Divider)?, None);
 
    let (game, predictions, recents) = game_section(menu.grid, menu.posters)?;
-   root.insert(&game, None);
-   root.insert(&manual_section(&menu.manual)?, None);
-   root.insert(&node(STATIC, &Component::Divider)?, None);
+   body.insert(&game, None);
+   body.insert(&manual_section(&menu.manual)?, None);
+   body.insert(&node(STATIC, &Component::Divider)?, None);
 
    // Display: the badge, the title, real games
    let display = section("PLATFORM BADGE")?;
@@ -777,27 +806,35 @@ pub fn open(generation: u64) -> Result<(), String> {
    let grid = platform_grid(&menu.platform)?;
    platform_area.insert(&grid, None);
    display.insert(&platform_area, None);
-   root.insert(&display, None);
-   root.insert(&title_section(&menu.title)?, None);
+   body.insert(&display, None);
+   body.insert(&title_section(&menu.title)?, None);
    let (block, real_switch) = switch_block(
       REAL_GAMES,
       REAL_GAMES_LABEL,
       menu.real_first,
       "When Discord detects a game you're actually playing, show that instead.",
    )?;
-   root.insert(&block, None);
-   root.insert(&node(STATIC, &Component::Divider)?, None);
+   body.insert(&block, None);
+   body.insert(&node(STATIC, &Component::Divider)?, None);
 
    // About, then where it works at the very foot
-   root.insert(&about_section()?, None);
-   root.insert(&node(STATIC, &Component::Divider)?, None);
-   root.insert(&support_lines()?, None);
+   body.insert(&about_section()?, None);
+   body.insert(&node(STATIC, &Component::Divider)?, None);
+   body.insert(&support_lines()?, None);
+
+   root.insert(&body, None);
 
    let mounted = open_page(PAGE_TITLE, &root).map_err(|err| err.name().to_owned())?;
    with(|state| {
       state.page = Some(Page {
          _mounted: mounted,
-         _root: root,
+         root,
+         body,
+         details: None,
+         viewing: None,
+         details_failed: false,
+         partial: None,
+         view_serial: 0,
          generation,
          card: top.card,
          parts: top.parts,
@@ -1190,6 +1227,203 @@ fn shelf(
       block.insert(&list, None);
    }
    Ok(block)
+}
+
+/// What a details view shows while its game's details are on their way, or
+/// once they're in or have failed.
+pub enum DetailsState<'a> {
+   Loading,
+   Failed,
+   Ready(&'a Details),
+}
+
+/// A row whose items line up along its top, so the poster and the text
+/// beside it start level.
+fn top_row(gap: Space) -> Result<Node, String> {
+   node(
+      STATIC,
+      &Component::Row(Stack {
+         gap,
+         align: Align::Start,
+         wrap: false,
+      }),
+   )
+}
+
+/// A game's developer, publisher, release date and genres, those it has:
+/// labels in one column and values in the next, each one line, so they stay
+/// level. `None` when it has none of them.
+fn facts_grid(details: &Details) -> Result<Option<Node>, String> {
+   let facts = [
+      ("DEVELOPER", &details.developer),
+      ("PUBLISHER", &details.publisher),
+      ("RELEASED", &details.released),
+      ("GENRES", &details.genres),
+   ];
+   let facts = facts
+      .iter()
+      .filter(|(_, value)| !value.is_empty())
+      .collect::<Vec<_>>();
+   if facts.is_empty() {
+      return Ok(None);
+   }
+   let grid = row(Space::Md)?;
+   let labels = aligned_column(Space::Xs, Align::Start)?;
+   let values = aligned_column(Space::Xs, Align::Start)?;
+   for (label, value) in facts {
+      labels.insert(&colored(label, TextStyle::Body, Some(GREY))?, None);
+      values.insert(&text(&wrap(value, FACT_PX, 1), TextStyle::Body)?, None);
+   }
+   grid.insert(&labels, None);
+   grid.insert(&values, None);
+   Ok(Some(grid))
+}
+
+/// A game's details, in place of the menu's sections: Back, then its art
+/// beside its name, facts, description and Load and Remove, then its
+/// screenshots.
+fn details_view(
+   game: &Game,
+   art: Option<&(String, bool)>,
+   details: &DetailsState<'_>,
+) -> Result<Node, String> {
+   let view = column(Space::Lg)?;
+   view.insert(
+      &unstretched(&node(
+         DETAILS_BACK,
+         &button_component("Back", None, ButtonStyle::Secondary, false),
+      )?)?,
+      None,
+   );
+
+   let main = top_row(Space::Lg)?;
+   match art {
+      Some((url, true)) => {
+         main.insert(
+            &picture(url.clone(), DETAILS_POSTER_W, DETAILS_POSTER_H)?,
+            None,
+         );
+      },
+      Some((url, false)) => main.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None),
+      None => {},
+   }
+   let info = aligned_column(Space::Sm, Align::Start)?;
+   info.insert(
+      &text(
+         &wrap(game.display_name(), DETAILS_HEADING_PX, 2),
+         TextStyle::Heading,
+      )?,
+      None,
+   );
+   match details {
+      DetailsState::Loading => info.insert(&text("Loading details…", TextStyle::Muted)?, None),
+      DetailsState::Failed => {
+         info.insert(
+            &text(
+               "Couldn't load the details. Go back and try again in a moment.",
+               TextStyle::Muted,
+            )?,
+            None,
+         );
+      },
+      DetailsState::Ready(details) => {
+         if let Some(grid) = facts_grid(details)? {
+            info.insert(&grid, None);
+         }
+         let description = if details.description.is_empty() {
+            "Discord and the stores have no description for this game.".to_owned()
+         } else {
+            wrap(&details.description, DETAILS_TEXT_PX, DETAILS_LINES)
+         };
+         info.insert(&text(&description, TextStyle::Body)?, None);
+         let from = if details.source.is_empty() {
+            format!("ID {}", game.id)
+         } else {
+            format!("From {} · ID {}", details.source, game.id)
+         };
+         info.insert(&text(&from, TextStyle::Muted)?, None);
+      },
+   }
+   let buttons = row(Space::Xs)?;
+   buttons.insert(
+      &node(
+         DETAILS_LOAD,
+         &button_component("Load", None, ButtonStyle::Primary, false),
+      )?,
+      None,
+   );
+   buttons.insert(
+      &node(
+         DETAILS_REMOVE,
+         &button_component("Remove", None, ButtonStyle::Secondary, false),
+      )?,
+      None,
+   );
+   info.insert(&buttons, None);
+   main.insert(&info, None);
+   view.insert(&unstretched(&main)?, None);
+
+   if let DetailsState::Ready(details) = details
+      && !details.screenshots.is_empty()
+   {
+      let shots = section("SCREENSHOTS")?;
+      let strip = row(Space::Sm)?;
+      for url in details.screenshots.iter().take(SCREENSHOTS) {
+         strip.insert(&picture(url.clone(), SCREENSHOT_W, SCREENSHOT_H)?, None);
+      }
+      shots.insert(&unstretched(&strip)?, None);
+      view.insert(&shots, None);
+   }
+   Ok(view)
+}
+
+/// Shows the details of the game in `page.viewing` in place of the menu's
+/// sections, or redraws them when they already show.
+pub fn show_details() {
+   with(|state| {
+      let Some((_, game)) = state.page.as_ref().and_then(|page| page.viewing.clone()) else {
+         return;
+      };
+      let art = state.poster(&game);
+      let page = state.page.as_ref();
+      let failed = page.is_some_and(|page| page.details_failed);
+      let partial = page.and_then(|page| page.partial.as_ref());
+      let details = match state.details.get(&game.id).or(partial) {
+         Some(details) => DetailsState::Ready(details),
+         None if failed => DetailsState::Failed,
+         None => DetailsState::Loading,
+      };
+      let view = match details_view(&game, art.as_ref(), &details) {
+         Ok(view) => view,
+         Err(err) => {
+            write(Level::Warn, &format!("details: {err}"));
+            return;
+         },
+      };
+      let Some(page) = state.page.as_mut() else {
+         return;
+      };
+      if page.details.is_none() {
+         page.root.remove(&page.body);
+      }
+      swap_child(&page.root, &mut page.details, view);
+   });
+}
+
+/// Puts the menu's sections back in place of the details view.
+pub fn close_details() {
+   with(|state| {
+      let Some(page) = state.page.as_mut() else {
+         return;
+      };
+      page.viewing = None;
+      page.details_failed = false;
+      page.partial = None;
+      if let Some(view) = page.details.take() {
+         page.root.remove(&view);
+         page.root.insert(&page.body, None);
+      }
+   });
 }
 
 /// The search results in their box: compact chips (small square art and the

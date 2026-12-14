@@ -62,6 +62,22 @@ impl Game {
    }
 }
 
+/// What the details view shows about a game: from Steam or the Xbox Store
+/// when it's listed there, with Discord's own description as the fallback.
+/// Empty fields aren't shown.
+#[derive(Clone, Default)]
+pub struct Details {
+   pub description: String,
+   pub developer:   String,
+   pub publisher:   String,
+   pub released:    String,
+   pub genres:      String,
+   /// Up to [`crate::layout::SCREENSHOTS`] screenshot addresses.
+   pub screenshots: Vec<String>,
+   /// Where the store details came from ("Steam", "Xbox Store"), or empty.
+   pub source:      &'static str,
+}
+
 /// One store listing under a game's store IDs: its title, whether it's the
 /// game itself (not DLC, a pack or an app), and its art.
 #[derive(Clone)]

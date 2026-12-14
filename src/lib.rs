@@ -197,6 +197,7 @@ impl Plugin for CustomGameActivity {
          art_tries: BTreeMap::new(),
          grid: read_text(VIEW_KEY).as_deref() != Some(VIEW_LIST),
          posters: read_text(ART_KEY).as_deref() != Some(ART_SQUARE),
+         details: BTreeMap::new(),
          page: None,
          pages: 0,
          _send_hook: Some(hook),

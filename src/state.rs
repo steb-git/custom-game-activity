@@ -15,6 +15,7 @@ use crate::{
       Hold,
    },
    game::{
+      Details,
       Game,
       Listing,
       XboxItem,
@@ -184,7 +185,22 @@ impl Search {
 /// The open menu's nodes that change while it shows.
 pub struct Page {
    pub _mounted:       Mounted,
-   pub _root:          Node,
+   /// The page's root, holding `body`, or the details view in its place.
+   pub root:           Node,
+   /// Every section of the menu, taken out while a game's details show.
+   pub body:           Node,
+   /// The details view, while it shows, and the recents shelf and game it's
+   /// for.
+   pub details:        Option<Node>,
+   pub viewing:        Option<(u32, Game)>,
+   /// Whether the shown game's details failed to load.
+   pub details_failed: bool,
+   /// Details that came back with a store failing, shown but not kept, so
+   /// the stores are asked again next time.
+   pub partial:        Option<Details>,
+   /// Counts the details views opened, so a lookup only redraws the view it
+   /// was started for.
+   pub view_serial:    u64,
    /// Which opening this is, so an old page's loops stop.
    pub generation:     u64,
    /// The "now playing" card, redrawn from `parts`.
@@ -263,6 +279,9 @@ pub struct State {
    pub grid:              bool,
    /// Steam's portrait posters (`true`) or Discord's square icons.
    pub posters:           bool,
+   /// Each game's details, by game ID, once looked up (failures aren't
+   /// kept, so they're asked again).
+   pub details:           BTreeMap<String, Details>,
    pub page:              Option<Page>,
    pub pages:             u64,
    pub _send_hook:        Option<SendHook>,

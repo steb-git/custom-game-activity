@@ -7,10 +7,13 @@ use crate::{
    DEFER_SHRINK,
    banners::banner,
    game::{
+      Details,
       Game,
       Listing,
       XboxItem,
+      best_listing,
    },
+   layout::SCREENSHOTS,
    menu::refresh_page,
    search::SearchKey,
    state::{
@@ -21,13 +24,14 @@ use crate::{
       with,
    },
    strings::{
+      plain_text,
       quote,
       safe,
+      short_date,
       url_encode,
       valid_id,
    },
    sunbird::plugin::{
-      discord::get as discord_get,
       discord_write::{
          Write as ApiWrite,
          WriteMethod,
@@ -128,20 +132,226 @@ async fn get_json(url: String) -> Result<Value, String> {
       .ok_or_else(|| "Unexpected response".to_owned())
 }
 
-/// Whether game `id` has a game profile page in Discord, asked as the
-/// signed-in account (the page's own lookup): 404 when it has none.
-pub async fn has_game_page(id: &str) -> Result<bool, String> {
-   if !valid_id(id) {
-      return Ok(false);
+/// Steam's store details for one app.
+const STEAM_DETAILS: &str = "https://store.steampowered.com/api/appdetails";
+/// How many of a game's Steam apps are tried for its details, when there's
+/// no poster lookup to say which one is the game.
+const STEAM_TRIES: usize = 3;
+
+/// What's known about `game` for the details view: Steam's store details
+/// when it's on Steam, else the Xbox Store's, and Discord's own description
+/// when neither has one, and whether every lookup answered (else it's worth
+/// asking again later). `Err` only when nothing came back at all.
+pub async fn fetch_details(game: &Game) -> Result<(Details, bool), String> {
+   let mut errors = Vec::new();
+   let mut details = None;
+   for id in steam_candidates(game) {
+      match steam_details(&id).await {
+         Ok(Some(found)) => {
+            details = Some(found);
+            break;
+         },
+         Ok(None) => {},
+         Err(err) => errors.push(format!("Steam: {err}")),
+      }
    }
-   let response = discord_get(format!("/games/{id}"))
-      .await
-      .map_err(|err| format!("{err:?}"))?;
-   match response.status {
-      200..=299 => Ok(true),
-      404 => Ok(false),
-      status => Err(format!("HTTP {status}")),
+   if details.is_none() && !game.xbox.is_empty() {
+      match xbox_details(game).await {
+         Ok(found) => details = found,
+         Err(err) => errors.push(format!("Xbox: {err}")),
+      }
    }
+   let mut details = details.unwrap_or_default();
+   if details.description.is_empty() && valid_id(&game.id) {
+      match get_json(format!("{PUBLIC_API}/applications/{}/rpc", game.id)).await {
+         // Plain text the developer typed, not HTML: only its spacing is
+         // tidied.
+         Ok(data) => {
+            details.description = field(&data, "description")
+               .split_whitespace()
+               .collect::<Vec<_>>()
+               .join(" ");
+         },
+         // An application Discord doesn't know has no description.
+         Err(err) if err == "HTTP 404" => {},
+         Err(err) => errors.push(format!("Discord: {err}")),
+      }
+   }
+   for err in &errors {
+      write(Level::Warn, &format!("details for {}: {err}", game.id));
+   }
+   let nothing = details.description.is_empty() && details.source.is_empty();
+   if nothing && !errors.is_empty() {
+      return Err(errors.join("; "));
+   }
+   Ok((details, errors.is_empty()))
+}
+
+/// `game`'s Steam app IDs, the one its poster came from first.
+fn steam_candidates(game: &Game) -> Vec<String> {
+   let mut ids = game
+      .steam
+      .iter()
+      .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+      .cloned()
+      .collect::<Vec<_>>();
+   let best = with(|state| {
+      let listings = ids
+         .iter()
+         .filter_map(|id| Some((id, state.portraits.get(id)?.as_ref()?)))
+         .collect::<Vec<_>>();
+      let picked = best_listing(&game.name, listings.iter().map(|(_, listing)| *listing))?;
+      listings
+         .iter()
+         .find(|(_, listing)| std::ptr::eq(*listing, picked))
+         .map(|(id, _)| (*id).clone())
+   })
+   .flatten();
+   if let Some(best) = best {
+      ids.retain(|id| *id != best);
+      ids.insert(0, best);
+   }
+   ids.truncate(STEAM_TRIES);
+   ids
+}
+
+/// Steam's details for app `id`, if it's a game Steam lists.
+async fn steam_details(id: &str) -> Result<Option<Details>, String> {
+   let data = get_json(format!("{STEAM_DETAILS}?appids={id}&l=english&cc=US")).await?;
+   let Some(app) = data.get(id) else {
+      return Ok(None);
+   };
+   let Some(info) = app.get("data") else {
+      return Ok(None);
+   };
+   if app.get("success").and_then(|ok| ok.boolean()) != Some(true) || field(&info, "type") != "game"
+   {
+      return Ok(None);
+   }
+   let names = |key: &str| {
+      info
+         .get(key)
+         .map_or_default(|list| list.items())
+         .iter()
+         .filter_map(Value::text)
+         .collect::<Vec<_>>()
+         .join(", ")
+   };
+   let genres = info
+      .get("genres")
+      .map_or_default(|list| list.items())
+      .iter()
+      .map(|genre| field(genre, "description"))
+      .filter(|name| !name.is_empty())
+      .collect::<Vec<_>>()
+      .join(", ");
+   let screenshots = info
+      .get("screenshots")
+      .map_or_default(|list| list.items())
+      .iter()
+      .map(|shot| field(shot, "path_thumbnail"))
+      .filter(|url| url.starts_with("https://"))
+      .take(SCREENSHOTS)
+      .collect();
+   let released = info
+      .get("release_date")
+      .map_or_default(|date| field(&date, "date"));
+   Ok(Some(Details {
+      description: plain_text(&field(&info, "short_description")),
+      developer: names("developers"),
+      publisher: names("publishers"),
+      released: plain_text(&released),
+      genres,
+      screenshots,
+      source: "Steam",
+   }))
+}
+
+/// The Xbox Store's details for `game`'s product that's the game itself.
+async fn xbox_details(game: &Game) -> Result<Option<Details>, String> {
+   // Its products' titles and kinds, to tell which one is the game.
+   fetch_xbox(&game.xbox).await?;
+   let picked = with(|state| {
+      let listings = game
+         .xbox
+         .iter()
+         .filter_map(|id| {
+            let item = state.xbox.get(id)?.as_ref()?;
+            Some((id, Listing {
+               title: item.title.clone(),
+               game:  item.game,
+               // `best_listing` skips listings without art; any will do here.
+               art:   "-".to_owned(),
+            }))
+         })
+         .collect::<Vec<_>>();
+      let best = best_listing(&game.name, listings.iter().map(|(_, listing)| listing))?;
+      listings
+         .iter()
+         .find(|(_, listing)| std::ptr::eq(listing, best))
+         .map(|(id, _)| (*id).clone())
+   })
+   .flatten();
+   let Some(id) = picked.filter(|id| safe(id)) else {
+      return Ok(None);
+   };
+   let data = get_json(format!(
+      "{XBOX_CATALOG}?bigIds={id}&market=US&languages=en-us"
+   ))
+   .await?;
+   let Some(product) = data
+      .get("Products")
+      .and_then(|p| p.items().into_iter().next())
+   else {
+      return Ok(None);
+   };
+   let Some(props) = product
+      .get("LocalizedProperties")
+      .and_then(|p| p.items().into_iter().next())
+   else {
+      return Ok(None);
+   };
+   let mut description = plain_text(&field(&props, "ShortDescription"));
+   if description.is_empty() {
+      description = plain_text(&field(&props, "ProductDescription"));
+   }
+   let screenshots = props
+      .get("Images")
+      .map_or_default(|images| images.items())
+      .iter()
+      .filter(|image| field(image, "ImagePurpose") == "Screenshot")
+      .map(|image| field(image, "Uri"))
+      .filter(|uri| uri.starts_with("//store-images.s-microsoft.com/") && !uri.contains(['?', '#']))
+      // Twice the view's 200x113, for sharp HiDPI screens.
+      .map(|uri| format!("https:{uri}?w=400&h=225&q=80"))
+      .take(SCREENSHOTS)
+      .collect();
+   let released = product
+      .get("MarketProperties")
+      .and_then(|m| m.items().into_iter().next())
+      .map_or_default(|market| short_date(&field(&market, "OriginalReleaseDate")));
+   let genres = product.get("Properties").map_or_default(|p| {
+      let list = p
+         .get("Categories")
+         .map_or_default(|list| list.items())
+         .iter()
+         .filter_map(Value::text)
+         .collect::<Vec<_>>();
+      if list.is_empty() {
+         field(&p, "Category")
+      } else {
+         list.join(", ")
+      }
+   });
+   Ok(Some(Details {
+      description,
+      developer: plain_text(&field(&props, "DeveloperName")),
+      publisher: plain_text(&field(&props, "PublisherName")),
+      released,
+      genres,
+      screenshots,
+      source: "Xbox Store",
+   }))
 }
 /// What `detectable_games` does after looking at the state.
 enum Load {

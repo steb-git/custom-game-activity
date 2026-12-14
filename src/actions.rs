@@ -22,6 +22,9 @@ use crate::{
       ACTIVITY_ART_SWITCH,
       ART_SWITCH,
       CardView,
+      DETAILS_BACK,
+      DETAILS_LOAD,
+      DETAILS_REMOVE,
       ENABLED,
       MANUAL_BUTTON,
       MANUAL_INPUT,
@@ -38,9 +41,11 @@ use crate::{
       TITLE_BUTTON,
       TITLE_INPUT,
       VIEW_SWITCH,
+      close_details,
       open,
       refresh_page,
       results_block,
+      show_details,
    },
    platform::{
       PLATFORMS,
@@ -81,8 +86,8 @@ use crate::{
    stores::{
       detectable_games,
       fetch_box_art,
+      fetch_details,
       fetch_portraits,
-      has_game_page,
       look_up,
    },
    strings::{
@@ -103,7 +108,6 @@ use crate::{
          Component,
          Text,
          TextStyle,
-         open_url,
          toast,
       },
    },
@@ -651,10 +655,22 @@ pub async fn handle(tag: u32, event: Event) {
          set_activity_art(value != ACTIVITY_ICON);
          true
       },
-      // Opening a game's page changes nothing friends see.
+      // Looking at a game's details changes nothing friends see.
       (tag, Event::Press) if page_slot(tag).is_some() => {
-         open_game_page(tag).await;
+         view_details(tag).await;
          false
+      },
+      (DETAILS_BACK, Event::Press) => {
+         close_details();
+         false
+      },
+      (DETAILS_LOAD, Event::Press) => {
+         load_viewed();
+         true
+      },
+      (DETAILS_REMOVE, Event::Press) => {
+         remove_viewed();
+         true
       },
       (tag, Event::Press) => {
          pressed(tag);
@@ -672,13 +688,6 @@ pub async fn handle(tag: u32, event: Event) {
    apply_now().await;
 }
 
-/// Discord's game profile page for game `id`, on the web. Not `discord://`:
-/// Sunbird opens links through Windows, which can hand those to another
-/// installed Discord instead of the one running Sunbird.
-fn game_page_url(id: &str) -> String {
-   format!("https://discord.com/games/{id}")
-}
-
 /// The recents group and place of the View Game Page button `tag`, if it
 /// is one.
 fn page_slot(tag: u32) -> Option<(u32, usize)> {
@@ -687,31 +696,98 @@ fn page_slot(tag: u32) -> Option<(u32, usize)> {
       .find_map(|base| slot(tag, base + PAGE_OFFSET, RECENTS).map(|at| (base, at)))
 }
 
-/// Opens the Discord page of the recent game whose View Game Page button
-/// `tag` is, if Discord has one; else says there's none.
-async fn open_game_page(tag: u32) {
-   let Some(game) = page_slot(tag).and_then(|(base, at)| recent_at(base, at)) else {
+/// Shows the details of the recent game whose View Game Page button `tag`
+/// is, in place of the menu's sections, looking them up the first time.
+async fn view_details(tag: u32) {
+   let Some((base, game)) =
+      page_slot(tag).and_then(|(base, at)| Some((base, recent_at(base, at)?)))
+   else {
       return;
    };
-   match has_game_page(&game.id).await {
-      Ok(true) => {
-         let url = game_page_url(&game.id);
-         if let Err(err) = open_url(&url) {
-            write(Level::Warn, &format!("open {url}: {err:?}"));
-            toast("Couldn't open the game's page.");
-         }
-      },
-      Ok(false) => {
-         banner(
-            &format!("No game page found for {}", game.display_name()),
-            "It may not be a game, or Discord's database doesn't have a page for it.",
-            game.icon_url().as_deref(),
-         );
-      },
-      Err(err) => {
-         write(Level::Warn, &format!("game page check: {err}"));
-         toast("Couldn't check for a game page. Try again in a moment.");
-      },
+   let serial = with(|state| {
+      let page = state.page.as_mut()?;
+      page.view_serial += 1;
+      page.viewing = Some((base, game.clone()));
+      page.details_failed = false;
+      page.partial = None;
+      Some((page.generation, page.view_serial))
+   })
+   .flatten();
+   show_details();
+   if with(|state| state.details.contains_key(&game.id)) != Some(false) {
+      return;
+   }
+   let found = fetch_details(&game).await;
+   let still = with(|state| {
+      // Still the view this lookup was started for: Back, another game or a
+      // reopened menu since would make it another.
+      let still = state
+         .page
+         .as_ref()
+         .is_some_and(|page| Some((page.generation, page.view_serial)) == serial);
+      match found {
+         // Kept only when every store answered; else shown, and asked again
+         // next time.
+         Ok((details, true)) => {
+            state.details.insert(game.id.clone(), details);
+         },
+         Ok((details, false)) if still => {
+            if let Some(page) = state.page.as_mut() {
+               page.partial = Some(details);
+            }
+         },
+         Err(_) if still => {
+            if let Some(page) = state.page.as_mut() {
+               page.details_failed = true;
+            }
+         },
+         Ok(_) | Err(_) => {},
+      }
+      still
+   });
+   if still == Some(true) {
+      show_details();
+   }
+}
+
+/// The game the details view shows, and its place on its shelf as drawn.
+fn viewed() -> Option<(u32, Option<usize>, Game)> {
+   with(|state| {
+      let page = state.page.as_ref()?;
+      let (base, game) = page.viewing.clone()?;
+      let drawn = if base == RECENT_BASE {
+         &page.drawn_recent
+      } else {
+         &page.drawn_played
+      };
+      let at = drawn.iter().position(|id| *id == game.id);
+      Some((base, at, game))
+   })
+   .flatten()
+}
+
+/// The details view's Load: picks its game and goes back to the menu.
+fn load_viewed() {
+   let Some((base, _, game)) = viewed() else {
+      return;
+   };
+   close_details();
+   let detail = if base == RECENT_BASE {
+      "From your recents"
+   } else {
+      "A game you played"
+   };
+   choose(&game, detail);
+}
+
+/// The details view's Remove: takes its game off its shelf and goes back.
+fn remove_viewed() {
+   let Some((base, at, _)) = viewed() else {
+      return;
+   };
+   close_details();
+   if let Some(at) = at {
+      forget(base, at);
    }
 }
 /// A press on one of the menu's numbered buttons: a platform, a prediction,
