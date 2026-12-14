@@ -175,6 +175,11 @@ pub const RECENT_BASE: u32 = 60;
 pub const PLAYED_BASE: u32 = 80;
 pub const REMOVE_OFFSET: u32 = 100;
 pub const PAGE_OFFSET: u32 = 200;
+/// The View Game Page label, padded with no-break spaces (Sunbird keeps
+/// them) so the button is as wide as Load and Remove beside each other:
+/// measured in Discord, Load is 60px (its minimum), the gap 4, Remove 72,
+/// and the bare label's button about 123, a space about 3.7.
+const PAGE_LABEL: &str = "\u{a0}\u{a0}View Game Page\u{a0}\u{a0}";
 /// How many games a grid row holds.
 const GRID_COLUMNS: u8 = 5;
 /// Text, icons and rows nothing listens to.
@@ -1138,7 +1143,7 @@ fn shelf(
    let page = |at: u32| {
       node(
          base + PAGE_OFFSET + at,
-         &button_component("View Game Page", None, ButtonStyle::Secondary, false),
+         &button_component(PAGE_LABEL, None, ButtonStyle::Secondary, false),
       )
    };
 

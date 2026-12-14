@@ -672,10 +672,11 @@ pub async fn handle(tag: u32, event: Event) {
    apply_now().await;
 }
 
-/// Discord's game profile page for game `id`, opened inside Discord (Sunbird
-/// hands `discord://` links to the running client).
+/// Discord's game profile page for game `id`, on the web. Not `discord://`:
+/// Sunbird opens links through Windows, which can hand those to another
+/// installed Discord instead of the one running Sunbird.
 fn game_page_url(id: &str) -> String {
-   format!("discord://-/games/{id}")
+   format!("https://discord.com/games/{id}")
 }
 
 /// The recents group and place of the View Game Page button `tag`, if it
