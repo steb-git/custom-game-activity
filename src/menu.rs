@@ -48,6 +48,7 @@ use crate::{
       DETAILS_POSTER_PANE,
       DETAILS_POSTER_W,
       DETAILS_TEXT_PX,
+      DIALOG_TITLE_PX,
       FACT_PX,
       GAP_MD,
       GAP_SM,
@@ -73,6 +74,8 @@ use crate::{
       SCREENSHOT_H,
       SCREENSHOT_W,
       SCREENSHOTS,
+      SHOT_COLS,
+      SHOT_GAP,
       SHOTS_PANE,
       SOURCE_BADGE_PX,
       STAT_PANE,
@@ -91,6 +94,7 @@ use crate::{
       pill_px,
       result_name,
       result_rows,
+      spread_title,
       tile_lines,
       wrap,
    },
@@ -107,6 +111,7 @@ use crate::{
       ART_SQUARE,
       Config,
       ENABLED_KEY,
+      Footer,
       OPEN_KEY,
       Page,
       State,
@@ -141,6 +146,8 @@ use crate::{
          Align,
          ButtonStyle,
          Component,
+         Dialog,
+         DialogSize,
          InputStyle,
          Mounted,
          Node,
@@ -152,6 +159,7 @@ use crate::{
          TextStyle,
          Toggle,
          mount,
+         open_dialog,
          open_page,
       },
    },
@@ -240,6 +248,9 @@ const PAGE_LABEL: &str = "\u{a0}\u{a0}View Game Page\u{a0}\u{a0}";
 pub const DETAILS_COMMUNITY: u32 = 900;
 pub const DETAILS_WIKI: u32 = 901;
 pub const DETAILS_TRAILER: u32 = 902;
+/// The menu's title over its settings, and over a game's page.
+const SETTINGS_TITLE: &str = "Custom Game Activity · Settings";
+const GAME_PAGE_TITLE: &str = "Custom Game Activity · Game Page";
 /// How many games a grid row holds.
 const GRID_COLUMNS: u8 = 5;
 /// Text, icons and rows nothing listens to.
@@ -824,14 +835,7 @@ fn now_playing(menu: &MenuSnapshot) -> Result<NowPlaying, String> {
 pub fn open(generation: u64) -> Result<(), String> {
    let menu = with(|state| MenuSnapshot::of(state)).ok_or("not started")?;
 
-   let root = node(
-      ROOT,
-      &Component::Column(Stack {
-         gap:   Space::Lg,
-         align: Align::Stretch,
-         wrap:  false,
-      }),
-   )?;
+   let root = page_root()?;
 
    // Every section goes in `body`, so the details view can take its place
    // and give it back as it was.
@@ -877,13 +881,14 @@ pub fn open(generation: u64) -> Result<(), String> {
 
    root.insert(&body, None);
 
-   let mounted = open_page(PAGE_TITLE, &root).map_err(|err| err.name().to_owned())?;
+   let mounted = open_page(SETTINGS_TITLE, &root).map_err(|err| err.name().to_owned())?;
    with(|state| {
       state.page = Some(Page {
-         _mounted: mounted,
+         mounted,
          root,
          body,
          details: None,
+         footer: None,
          viewing: None,
          details_failed: false,
          partial: None,
@@ -1907,8 +1912,8 @@ fn info_frame(
 /// page: Back on the right, its banner, its poster beside its logo, name,
 /// genres, facts and description and the store's facts at a glance, in one
 /// frame with Load and Remove under the poster, its stats beside its links,
-/// its screenshots, where it all came from, and a wide button back to
-/// the settings.
+/// its screenshots, and where it all came from. (The way back to the
+/// settings is [`back_to_settings`], pinned in the footer.)
 fn details_view(
    game: &Game,
    art: Option<&(String, bool)>,
@@ -1948,11 +1953,19 @@ fn details_view(
 
    if let Some(details) = ready.filter(|details| !details.screenshots.is_empty()) {
       view.insert(&frame_title("Screenshots")?, None);
-      let strip = row(Space::Md)?;
-      for url in details.screenshots.iter().take(SCREENSHOTS) {
-         strip.insert(&picture(url.clone(), SCREENSHOT_W, SCREENSHOT_H)?, None);
+      // A 2x2 grid: rows of SHOT_COLS, Space::Md (SHOT_GAP) apart.
+      let strip = aligned_column(Space::Md, Align::Start)?;
+      let shots: Vec<_> = details.screenshots.iter().take(SCREENSHOTS).collect();
+      for pair in shots.chunks(SHOT_COLS) {
+         let line = row(Space::Md)?;
+         for url in pair {
+            line.insert(&picture((*url).clone(), SCREENSHOT_W, SCREENSHOT_H)?, None);
+         }
+         strip.insert(&line, None);
       }
-      let (tall, top) = fit(SCREENSHOT_H);
+      #[expect(clippy::cast_possible_truncation, reason = "at most two rows")]
+      let rows = shots.len().div_ceil(SHOT_COLS) as u32;
+      let (tall, top) = fit(rows * SCREENSHOT_H + (rows - 1) * SHOT_GAP);
       view.insert(
          &framed_split(
             &[(
@@ -1966,17 +1979,6 @@ fn details_view(
       );
    }
    view.insert(&sources_note(details)?, None);
-   // The whole page's width, at the foot where a long page ends: padded out,
-   // as Sunbird's buttons are only as wide as their label (a few pixels short
-   // of the margin, in case the estimate runs low).
-   view.insert(
-      &details_button(
-         DETAILS_BACK,
-         &padded_label("Back to custom game activity settings", BANNER_W - 12),
-         ButtonStyle::Primary,
-      )?,
-      None,
-   );
    Ok(view)
 }
 
@@ -2002,9 +2004,9 @@ fn standings(all: &BTreeMap<String, Stats>, id: &str) -> [Option<Standing>; 3] {
 /// Shows the details of the game in `page.viewing` in place of the menu's
 /// sections, or redraws them when they already show.
 pub fn show_details() {
-   with(|state| {
+   let entering = with(|state| {
       let Some((_, game)) = state.page.as_ref().and_then(|page| page.viewing.clone()) else {
-         return;
+         return false;
       };
       let game = state.known(&game);
       let page = state.page.as_ref();
@@ -2039,32 +2041,158 @@ pub fn show_details() {
          Ok(view) => view,
          Err(err) => {
             write(Level::Warn, &format!("details: {err}"));
-            return;
+            return false;
          },
       };
       let Some(page) = state.page.as_mut() else {
-         return;
+         return false;
       };
-      if page.details.is_none() {
+      let entering = page.details.is_none();
+      if entering {
          page.root.remove(&page.body);
       }
       swap_child(&page.root, &mut page.details, view);
+      // A Back left in the root must stay its last child.
+      if let Some(Footer::InRoot(back)) = &page.footer {
+         page.root.remove(back);
+         page.root.insert(back, None);
+      }
+      entering
    });
+   if entering == Some(true) {
+      remount(true);
+   }
 }
 /// Puts the menu's sections back in place of the details view.
 pub fn close_details() {
-   with(|state| {
-      let Some(page) = state.page.as_mut() else {
-         return;
-      };
+   let left = with(|state| {
+      let page = state.page.as_mut()?;
       page.viewing = None;
       page.details_failed = false;
       page.partial = None;
-      if let Some(view) = page.details.take() {
-         page.root.remove(&view);
-         page.root.insert(&page.body, None);
+      if let Some(Footer::InRoot(back)) = page.footer.take() {
+         page.root.remove(&back);
       }
-   });
+      let view = page.details.take()?;
+      page.root.remove(&view);
+      page.root.insert(&page.body, None);
+      Some(())
+   })
+   .flatten();
+   if left.is_some() {
+      remount(false);
+   }
+}
+
+/// An empty root for the menu: a column its view goes in.
+fn page_root() -> Result<Node, String> {
+   node(
+      ROOT,
+      &Component::Column(Stack {
+         gap:   Space::Lg,
+         align: Align::Stretch,
+         wrap:  false,
+      }),
+   )
+}
+
+/// The wide way back to the settings: the main (primary) button, which
+/// Enter presses.
+fn back_to_settings() -> Result<Node, String> {
+   details_button(
+      DETAILS_BACK,
+      "Back to custom game activity settings",
+      ButtonStyle::Primary,
+   )
+}
+
+/// A game page's footer: just Back, as the dialog's X closes the menu (and
+/// a dialog with footer buttons gets no Close of Sunbird's).
+fn game_page_footer() -> Result<Node, String> {
+   let footer = row(Space::Sm)?;
+   footer.insert(&back_to_settings()?, None);
+   Ok(footer)
+}
+
+/// Reopens the menu with its view (a game's page when `game_page`, else
+/// the settings) under that view's title: a page's title can't change once
+/// open. The view moves to a fresh root, as a tree a page showed can't be
+/// shown again. A game's page opens as a dialog, whose footer is the
+/// plugin's own (just Back). Opening over the open menu swaps what
+/// the window shows, with no open animation, and then dropping the old one
+/// changes nothing on screen (Sunbird only closes the page on top).
+fn remount(game_page: bool) {
+   let old = with(|state| {
+      // The game's name (else its ID) at the title's right end.
+      let title = state
+         .page
+         .as_ref()
+         .and_then(|page| page.viewing.as_ref())
+         .map_or_else(
+            || GAME_PAGE_TITLE.to_owned(),
+            |(_, game)| {
+               spread_title(
+                  GAME_PAGE_TITLE,
+                  &shown_name(&state.known(game), ""),
+                  DIALOG_TITLE_PX,
+               )
+            },
+         );
+      let page = state.page.as_mut()?;
+      let fresh = match page_root() {
+         Ok(fresh) => fresh,
+         Err(err) => {
+            write(Level::Warn, &format!("menu title: {err}"));
+            return None;
+         },
+      };
+      let view = if game_page {
+         page.details.as_ref()?
+      } else {
+         &page.body
+      };
+      page.root.remove(view);
+      fresh.insert(view, None);
+      let opened = if game_page {
+         game_page_footer().and_then(|footer| {
+            let dialog = Dialog {
+               title,
+               subtitle: None,
+               size: DialogSize::Large,
+            };
+            let mounted =
+               open_dialog(&dialog, &fresh, Some(&footer)).map_err(|err| err.name().to_owned())?;
+            Ok((mounted, Some(Footer::Dialog(footer))))
+         })
+      } else {
+         open_page(SETTINGS_TITLE, &fresh)
+            .map(|mounted| (mounted, None))
+            .map_err(|err| err.name().to_owned())
+      };
+      match opened {
+         Ok((mounted, footer)) => {
+            let old_root = std::mem::replace(&mut page.root, fresh);
+            let old_mounted = std::mem::replace(&mut page.mounted, mounted);
+            let old_footer = std::mem::replace(&mut page.footer, footer);
+            Some((old_mounted, old_root, old_footer))
+         },
+         Err(err) => {
+            // Kept as it was, under its old title, with the Back as the
+            // page's last child so Sunbird pins it in the footer.
+            write(Level::Warn, &format!("menu title: {err}"));
+            fresh.remove(view);
+            page.root.insert(view, None);
+            if game_page && let Ok(back) = back_to_settings() {
+               page.root.insert(&back, None);
+               page.footer = Some(Footer::InRoot(back));
+            }
+            None
+         },
+      }
+   })
+   .flatten();
+   // Dropped outside `with`, like the Dismissed page.
+   drop(old);
 }
 
 /// The search results in their box: compact chips (small square art and the

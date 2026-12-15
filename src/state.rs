@@ -187,9 +187,18 @@ impl Search {
    }
 }
 
+/// A game page's way back to the settings (see [`Page::footer`]).
+pub enum Footer {
+   /// The game page's dialog footer, holding Back: only held, so
+   /// it lives as long as the dialog.
+   Dialog(#[expect(dead_code, reason = "held for the dialog")] Node),
+   /// A Back button that is the root's last child.
+   InRoot(Node),
+}
+
 /// The open menu's nodes that change while it shows.
 pub struct Page {
-   pub _mounted:       Mounted,
+   pub mounted:        Mounted,
    /// The page's root, holding `body`, or the details view in its place.
    pub root:           Node,
    /// Every section of the menu, taken out while a game's details show.
@@ -197,6 +206,10 @@ pub struct Page {
    /// The details view, while it shows, and the recents shelf and game it's
    /// for.
    pub details:        Option<Node>,
+   /// While a game's page shows: its dialog's footer (Back), or,
+   /// where the dialog couldn't open, a Back left as the root's last child,
+   /// which Sunbird pins in the page's footer instead.
+   pub footer:         Option<Footer>,
    pub viewing:        Option<(u32, Game)>,
    /// Whether the shown game's details failed to load.
    pub details_failed: bool,

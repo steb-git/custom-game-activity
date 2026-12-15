@@ -385,6 +385,37 @@ pub fn heading_px(label: &str) -> u32 {
    (width_px(label) * 34.0 / 27.0) as u32 + 4
 }
 
+/// How far a dialog's title may run, in pixels. Measured on a Large dialog
+/// (960px): the title starts 40px in and the close button's X 930px in;
+/// 872 ends it about 912px in, by the X with a little room, as a title that
+/// runs over is cut with "…", hiding its end.
+pub const DIALOG_TITLE_PX: u32 = 872;
+/// About how wide `title` is drawn as a dialog's title, in pixels: its text
+/// (Discord's 20px semibold against body text's 13.5px) and its no-break
+/// spaces. Measured: "Custom Game Activity · Game Page" 307 (reckoned 309),
+/// "Call of Duty: Modern Warfare 4" 270 (277), 45 no-break spaces 198.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   clippy::cast_precision_loss,
+   clippy::suboptimal_flops,
+   reason = "a small pixel count"
+)]
+pub fn title_px(title: &str) -> u32 {
+   let spaces = title.chars().filter(|&ch| ch == '\u{a0}').count();
+   let text: String = title.chars().filter(|&ch| ch != '\u{a0}').collect();
+   (width_px(&text) * 1.55 + spaces as f32 * 4.4) as u32
+}
+/// `left` and `right` on one title line, `right` pushed toward its right end
+/// with no-break spaces, as long as the line stays within `width` pixels.
+pub fn spread_title(left: &str, right: &str, width: u32) -> String {
+   let mut gap = String::from("\u{a0}\u{a0}");
+   while title_px(&format!("{left}{gap}\u{a0}{right}")) <= width {
+      gap.push('\u{a0}');
+   }
+   format!("{left}{gap}{right}")
+}
+
 /// About how wide one of Discord's small buttons labelled `label` is, in
 /// pixels: its text (a little bolder than body text), its no-break spaces
 /// (narrower there than body text's spaces) and padding, 60 at least.
@@ -418,14 +449,21 @@ fn measured_fix(text: &str) -> f32 {
       _ => 0.0,
    }
 }
-/// Its screenshots: up to four in a row, 16:9.
+/// Its screenshots: up to four, 16:9, in a 2x2 grid.
 const SHOT_COUNT: u32 = 4;
 pub const SCREENSHOTS: usize = SHOT_COUNT as usize;
+/// How many screenshots share a row of the grid.
+pub const SHOT_COLS: usize = 2;
+/// The grid's gap, between rows and between the screenshots in a row
+/// (`Space::Md`).
+pub const SHOT_GAP: u32 = 12;
 /// As wide as fills their frame's pane with the panes' padding on both sides
-/// and the row's 12px between them. The frame's right line runs down the
+/// and the row's gap between them. The frame's right line runs down the
 /// middle of its piece (its left one on its edge), so half a piece less.
+#[expect(clippy::cast_possible_truncation, reason = "two columns")]
 pub const SCREENSHOT_W: u32 =
-   (SHOTS_PANE * PIECE_PX - PIECE_PX / 2 - 2 * PANE_PAD - 12 * (SHOT_COUNT - 1)) / SHOT_COUNT;
+   (SHOTS_PANE * PIECE_PX - PIECE_PX / 2 - 2 * PANE_PAD - SHOT_GAP * (SHOT_COLS as u32 - 1))
+      / SHOT_COLS as u32;
 pub const SCREENSHOT_H: u32 = SCREENSHOT_W * 9 / 16;
 
 /// `text` broken into lines at most `width` pixels wide (Sunbird's text
@@ -636,6 +674,25 @@ mod tests {
       // A small one isn't blown up.
       assert_eq!(logo_size(200, 50), Some((200, 50)));
       assert_eq!(logo_size(0, 10), None);
+   }
+   #[test]
+   fn titles_spread_within_the_line() {
+      let title = spread_title(
+         "Custom Game Activity · Game Page",
+         "Balatro",
+         DIALOG_TITLE_PX,
+      );
+      let px = title_px(&title);
+      // Within a space or so of the width, never past it.
+      assert!(px <= DIALOG_TITLE_PX && px > DIALOG_TITLE_PX - 8, "{px}");
+      assert!(title.starts_with("Custom Game Activity · Game Page\u{a0}\u{a0}"));
+      assert!(title.ends_with("\u{a0}Balatro"));
+      // A name too long to spread keeps two spaces before it.
+      let long = "A".repeat(200);
+      assert_eq!(
+         spread_title("Game Page", &long, DIALOG_TITLE_PX),
+         format!("Game Page\u{a0}\u{a0}{long}")
+      );
    }
    #[test]
    fn padded_labels_fill_the_line() {
