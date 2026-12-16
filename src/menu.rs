@@ -902,8 +902,16 @@ pub fn open(generation: u64) -> Result<(), String> {
    body.insert(&support_lines()?, None);
    root.insert(&body, None);
    // EXPERIMENT: where photos are drawn once as icons, to be rounded: in the
-   // root, beside whichever view shows.
-   let warm = row(Space::None)?;
+   // root, after whichever view shows. A scroll area no taller than nothing,
+   // so the icons are built (which files them) but never seen, and take no
+   // room (a plain row showed them as 20 px squares above the game page).
+   let warm = node(
+      STATIC,
+      &Component::Scroll(Scroll {
+         max_height: Some(0),
+         columns:    1,
+      }),
+   )?;
    root.insert(&warm, None);
 
    let mounted = open_page(SETTINGS_TITLE, &root).map_err(|err| err.name().to_owned())?;
@@ -2132,7 +2140,12 @@ pub fn show_details() {
       if entering {
          page.root.remove(&page.body);
       }
-      swap_child(&page.root, &mut page.details, view);
+      // Before the warm-up area, which stays out of sight at the foot.
+      if let Some(old) = page.details.take() {
+         page.root.remove(&old);
+      }
+      page.root.insert(&view, Some(&page.warm));
+      page.details = Some(view);
       // A Back left in the root must stay its last child.
       if let Some(Footer::InRoot(back)) = &page.footer {
          page.root.remove(back);
@@ -2156,7 +2169,7 @@ pub fn close_details() {
       }
       let view = page.details.take()?;
       page.root.remove(&view);
-      page.root.insert(&page.body, None);
+      page.root.insert(&page.body, Some(&page.warm));
       Some(())
    })
    .flatten();
@@ -2265,7 +2278,7 @@ fn remount(game_page: bool) {
             // page's last child so Sunbird pins it in the footer.
             write(Level::Warn, &format!("menu title: {err}"));
             fresh.remove(view);
-            page.root.insert(view, None);
+            page.root.insert(view, Some(&page.warm));
             if game_page && let Ok(back) = back_to_settings() {
                page.root.insert(&back, None);
                page.footer = Some(Footer::InRoot(back));
