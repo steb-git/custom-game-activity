@@ -215,7 +215,10 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
    if !url.starts_with("https://") || width < MIN_SIDE || height < MIN_SIDE {
       return Shown::Url(url.to_owned());
    }
-   // An XBOX Store picture at the size it's drawn: its own address.
+   // An XBOX Store picture at the size it's drawn: its own address. Drawn
+   // square meanwhile (or if it can't be rounded), it's the address asked
+   // for, often twice the size for sharp HiDPI screens.
+   let asked = url;
    let sized;
    let url = if url.starts_with(XBOX_IMAGES) {
       let base = url.split('?').next().unwrap_or(url);
@@ -271,7 +274,7 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
    filed.map_or_else(
       || {
          kick();
-         Shown::Url(url.to_owned())
+         Shown::Url(asked.to_owned())
       },
       Shown::Strips,
    )
@@ -522,7 +525,12 @@ async fn file() {
          redraw();
       }
    }
-   ROUNDING.with_borrow_mut(|rounding| rounding.filer.running = 0);
+   // Saved once the batches are in, not only when the menu closes: Discord
+   // may quit with it open.
+   ROUNDING.with_borrow_mut(|rounding| {
+      rounding.filer.running = 0;
+      write_saved(rounding);
+   });
 }
 
 /// Draws every made picture as icons in the open menu's warm-up row, as

@@ -9,6 +9,7 @@
 use std::io::Cursor;
 
 use jpeg_decoder::{
+   CodingProcess,
    Decoder as JpegDecoder,
    PixelFormat,
 };
@@ -316,21 +317,28 @@ fn decode(
          let info = decoder.info().ok_or("JPEG: no size")?;
          let (from_w, from_h) = (u32::from(info.width), u32::from(info.height));
          check_size(from_w, from_h)?;
+         // Scaling a lossless JPEG garbles it in this decoder: left as it is.
+         if info.coding_process == CodingProcess::Lossless {
+            return Err("JPEG: lossless".to_owned());
+         }
          // The least size that, cropped to the shape, still covers the
-         // target, then the smallest scale giving at least that on both
-         // sides (the decoder's own pick need only cover one).
+         // target, then the smallest of the decoder's scales (eighths: 1, 2,
+         // 4, 8) that gives at least that on both sides. Asked for its exact
+         // size, the decoder picks that scale (its own rule only needs one
+         // side to cover).
          let (cover_w, cover_h) = cover(from_w, from_h, width, height);
-         let mut asked = (cover_w, cover_h);
-         loop {
-            let to_u16 = |side: u32| u16::try_from(side).unwrap_or(u16::MAX);
-            let (got_w, got_h) = decoder
-               .scale(to_u16(asked.0), to_u16(asked.1))
-               .map_err(|err| format!("JPEG: {err}"))?;
-            let (got_w, got_h) = (u32::from(got_w), u32::from(got_h));
-            if (got_w >= cover_w && got_h >= cover_h) || (got_w >= from_w && got_h >= from_h) {
+         for eighths in [1, 2, 4, 8] {
+            let (w, h) = (
+               (from_w * eighths).div_ceil(8),
+               (from_h * eighths).div_ceil(8),
+            );
+            if eighths == 8 || (w >= cover_w && h >= cover_h) {
+               let to_u16 = |side: u32| u16::try_from(side).unwrap_or(u16::MAX);
+               decoder
+                  .scale(to_u16(w), to_u16(h))
+                  .map_err(|err| format!("JPEG: {err}"))?;
                break;
             }
-            asked = (asked.0.saturating_mul(2), asked.1.saturating_mul(2));
          }
          let pixels = decoder.decode().map_err(|err| format!("JPEG: {err}"))?;
          let info = decoder.info().ok_or("JPEG: no size")?;
@@ -511,6 +519,17 @@ mod tests {
       assert!(photo.len() > MAX_JPEG_BYTES);
       let strips = rounded(&photo, 200, 150, 10, false).unwrap();
       assert_eq!(strips.iter().map(|strip| strip.width).sum::<u32>(), 200);
+   }
+
+   #[test]
+   fn a_big_jpeg_is_decoded_at_the_least_scale_that_covers() {
+      // 1/8 of 1600x900 is 200x113, short of 210 wide: 1/4 (400x225) it is.
+      let photo = encode(&noise(1600, 900), 1600, 900, 90).unwrap();
+      let (_, channels, w, h) = decode(&photo, "image/jpeg", 210, 100).unwrap();
+      assert_eq!((channels, w, h), (3, 400, 225));
+      // 1/8 covers 150x80.
+      let (_, _, w, h) = decode(&photo, "image/jpeg", 150, 80).unwrap();
+      assert_eq!((w, h), (200, 113));
    }
 
    #[test]
