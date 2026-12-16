@@ -11,6 +11,8 @@ pub const RED: u32 = 0xF2_3F_43;
 pub const GREY: u32 = 0x80_84_8E;
 /// Discord's blurple.
 pub const BLURPLE: u32 = 0x58_65_F2;
+/// How tall one of Discord's small buttons is, in pixels.
+pub const BUTTON_H: u32 = 32;
 
 /// Sizes, in pixels.
 pub const CARD_ART: u32 = 72;
@@ -183,6 +185,16 @@ const fn is_joining(ch: char) -> bool {
 }
 
 /// About how wide `text` is in body text, in pixels.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "a small pixel count"
+)]
+pub fn text_px(text: &str) -> u32 {
+   width_px(text) as u32
+}
+
+/// The same, unrounded.
 fn width_px(text: &str) -> f32 {
    text.chars().map(char_units).sum::<f32>() * UNIT_PX
 }

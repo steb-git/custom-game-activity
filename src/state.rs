@@ -284,6 +284,24 @@ pub struct Page {
    /// The settings changed (pictures rounded) while a game's page showed:
    /// redrawn on the way back.
    pub settings_stale: bool,
+   /// The recents' Remove all: asking, or cleared and counting down.
+   pub clearing:       Clearing,
+   /// The countdown's text while it shows.
+   pub cleared_text:   Option<Node>,
+   /// Which shelf (its first tag) Remove all was last drawn on.
+   pub clear_base:     u32,
+}
+
+/// Where the recents' Remove all stands.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Clearing {
+   #[default]
+   Idle,
+   /// Asking whether to clear them, with Cancel and Yes, delete.
+   Asking,
+   /// Cleared: saying so until this time (`now()`, ms), on the shelf that
+   /// carried Remove all (its first tag).
+   Cleared(u64, u32),
 }
 
 /// When the shown game started (`at`, ms), so the elapsed timer keeps counting

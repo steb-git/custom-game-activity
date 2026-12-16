@@ -38,7 +38,9 @@ use crate::{
       BADGE_PX,
       BANNER_H,
       BANNER_W,
+      BLURPLE,
       BODY_LINE,
+      BUTTON_H,
       CARD_ART,
       DETAILS_HEADING_PX,
       DETAILS_ICON,
@@ -97,6 +99,7 @@ use crate::{
       result_name,
       result_rows,
       spread_title,
+      text_px,
       tile_lines,
       wrap,
    },
@@ -111,6 +114,7 @@ use crate::{
       ACTIVITY_ICON,
       ART_POSTER,
       ART_SQUARE,
+      Clearing,
       Config,
       ENABLED_KEY,
       Footer,
@@ -255,6 +259,10 @@ const PAGE_LABEL: &str = "\u{a0}\u{a0}View Game Page\u{a0}\u{a0}";
 pub const DETAILS_COMMUNITY: u32 = 900;
 pub const DETAILS_WIKI: u32 = 901;
 pub const DETAILS_TRAILER: u32 = 902;
+/// The recents' Remove all, and its Cancel and Yes, delete.
+pub const CLEAR_RECENTS: u32 = 903;
+pub const CLEAR_CANCEL: u32 = 904;
+pub const CLEAR_YES: u32 = 905;
 /// The menu's title over its settings, and over a game's page.
 const SETTINGS_TITLE: &str = "Custom Game Activity (Experimental) · Settings";
 const GAME_PAGE_TITLE: &str = "Custom Game Activity (Experimental) · Game Page";
@@ -274,7 +282,9 @@ const _: () = assert!(
       && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= (RECENT_BASE + PAGE_OFFSET) as usize
       && (PLAYED_BASE + PAGE_OFFSET) as usize + RECENTS <= DETAILS_COMMUNITY as usize
       && DETAILS_COMMUNITY < DETAILS_TRAILER
-      && DETAILS_TRAILER < STATIC
+      && DETAILS_TRAILER < CLEAR_RECENTS
+      && CLEAR_RECENTS < CLEAR_YES
+      && CLEAR_YES < STATIC
 );
 
 /// Which row of Status Details a [`StatusLine`] is.
@@ -954,6 +964,9 @@ pub fn open(generation: u64) -> Result<(), String> {
          drawn_switches: None,
          drawn_timer: None,
          settings_stale: false,
+         clearing: Clearing::Idle,
+         cleared_text: None,
+         clear_base: RECENT_BASE,
       });
    });
    crate::rounded::page_opened();
@@ -995,6 +1008,7 @@ pub fn refresh_page() {
       };
       let (recent, played) = (posters(&recent), posters(&played));
       let grid = state.grid;
+      let at = now();
       let Some(page) = state.page.as_mut() else {
          return;
       };
@@ -1060,7 +1074,24 @@ pub fn refresh_page() {
       let before = old_recent.first();
       page.drawn_recent = recent.iter().map(|(game, _)| game.id.clone()).collect();
       page.drawn_played = played.iter().map(|(game, _)| game.id.clone()).collect();
-      if (!recent.is_empty() || !played.is_empty())
+      // Cleared and counting down: the shelf stays to say so, empty.
+      if let Clearing::Cleared(until, _) = page.clearing
+         && until <= at
+      {
+         page.clearing = Clearing::Idle;
+      }
+      // The question goes with the games it was about, whatever took them.
+      if page.clearing == Clearing::Asking && recent.is_empty() && played.is_empty() {
+         page.clearing = Clearing::Idle;
+      }
+      // The shelf the countdown shows on: the one Remove all was on.
+      let cleared_on = match page.clearing {
+         Clearing::Cleared(_, base) => Some(base),
+         _ => None,
+      };
+      let cleared = cleared_on.is_some();
+      page.cleared_text = None;
+      if (!recent.is_empty() || !played.is_empty() || cleared)
          && let Ok(label) = text("RECENTS", TextStyle::Label)
       {
          page.recents.insert(&label, before);
@@ -1070,10 +1101,24 @@ pub fn refresh_page() {
          ("Your custom games", RECENT_BASE, &recent),
          ("Games you played", PLAYED_BASE, &played),
       ] {
-         if games.is_empty() {
+         // The first shelf shown carries Remove all.
+         let first = page.recent.len() == 1;
+         if games.is_empty() && cleared_on != Some(base) {
             continue;
          }
-         let Ok(block) = shelf(label, base, games, grid) else {
+         let control = if first {
+            page.clear_base = base;
+            clear_control(page.clearing, at).ok()
+         } else {
+            None
+         };
+         let control = control.map(|(node, px, countdown)| {
+            if countdown.is_some() {
+               page.cleared_text = countdown;
+            }
+            (node, px)
+         });
+         let Ok(block) = shelf(label, base, games, grid, control) else {
             continue;
          };
          page.recents.insert(&block, before);
@@ -1330,12 +1375,20 @@ fn shelf(
    base: u32,
    games: &[(Game, Option<(String, bool)>)],
    grid: bool,
+   control: Option<(Node, u32)>,
 ) -> Result<Node, String> {
    let block = column(Space::Sm)?;
    let heading = row(Space::Xs)?;
    heading.insert(&glyph(CLOCK)?, None);
    heading.insert(&text(label, TextStyle::Body)?, None);
-   block.insert(&heading, None);
+   // Remove all (or its question, or the countdown) on the right.
+   match control {
+      Some((right, right_px)) => {
+         let heading_px = ICON_PX + GAP_XS + text_px(label);
+         block.insert(&spread(&heading, heading_px, &right, right_px)?, None);
+      },
+      None => block.insert(&heading, None),
+   }
 
    let load = |at: u32| {
       node(
@@ -1624,6 +1677,62 @@ fn frame_title(label: &str) -> Result<Node, String> {
 /// A button of the details view.
 fn details_button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, String> {
    node(tag, &button_component(label, None, style, false))
+}
+
+/// The recents' Remove all as it stands at `at`: the gray button (Sunbird
+/// has no clickable text; every button style but Primary and Danger draws
+/// as this gray one), the
+/// question with Cancel and Yes, delete, or the blurple countdown (also
+/// handed back, to be ticked down). Always a button's height, so the shelf
+/// doesn't shift as it changes.
+fn clear_control(clearing: Clearing, at: u64) -> Result<(Node, u32, Option<Node>), String> {
+   let line = row(Space::Xs)?;
+   line.insert(&spacer(1, BUTTON_H)?, None);
+   let mut countdown = None;
+   let px = match clearing {
+      Clearing::Idle => {
+         line.insert(
+            &details_button(CLEAR_RECENTS, REMOVE_ALL, ButtonStyle::Secondary)?,
+            None,
+         );
+         button_px(REMOVE_ALL)
+      },
+      Clearing::Asking => {
+         line.insert(&text(CLEAR_QUESTION, TextStyle::Body)?, None);
+         line.insert(&spacer(GAP_XS, 0)?, None);
+         line.insert(
+            &details_button(CLEAR_CANCEL, "Cancel", ButtonStyle::Secondary)?,
+            None,
+         );
+         line.insert(
+            &details_button(CLEAR_YES, "Yes, delete", ButtonStyle::Danger)?,
+            None,
+         );
+         text_px(CLEAR_QUESTION) + GAP_XS * 4 + button_px("Cancel") + button_px("Yes, delete")
+      },
+      Clearing::Cleared(until, _) => {
+         let words = cleared_words(until, at);
+         let node = colored(&words, TextStyle::Body, Some(BLURPLE))?;
+         line.insert(&node, None);
+         countdown = Some(node);
+         // The widest the count gets, so it stays put as it counts down.
+         text_px(&cleared_words(at + CLEARED_MS, at))
+      },
+   };
+   Ok((line, px + GAP_XS + 1, countdown))
+}
+
+/// The link's label and the question it asks.
+const REMOVE_ALL: &str = "Remove all";
+const CLEAR_QUESTION: &str = "Clear all your recent games, custom and played?";
+/// How long "cleared" shows before Remove all comes back.
+pub const CLEARED_MS: u64 = 8000;
+
+/// "All game history has been cleared. (Ns.)", N the whole seconds left
+/// until `until`, counted from `at`.
+pub fn cleared_words(until: u64, at: u64) -> String {
+   let left = until.saturating_sub(at).div_ceil(1000);
+   format!("All game history has been cleared. ({left}s.)")
 }
 
 /// `left` on the page's left margin and `right` pushed to its right one, on

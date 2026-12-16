@@ -162,6 +162,8 @@ const DEFER_SHRINK: u32 = 5;
 const DEFER_STATS: u32 = 6;
 /// EXPERIMENT: rounding the photos (see `rounded`).
 const DEFER_ROUND: u32 = 7;
+/// The recents' "cleared" countdown (`id` = the menu's generation).
+pub const DEFER_CLEARED: u32 = 8;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -285,6 +287,7 @@ impl Plugin for CustomGameActivity {
          DEFER_SHRINK => shrink_posters().await,
          DEFER_STATS => keep_counting().await,
          DEFER_ROUND => rounded::run(id).await,
+         DEFER_CLEARED => actions::count_down_cleared(id).await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }
