@@ -430,6 +430,8 @@ fn toggle(tag: u32, label: &str, on: bool) -> Result<Node, String> {
 }
 
 pub fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+   // EXPERIMENT: the rounded copy once it's filed.
+   let url = crate::rounded::source(&url, width, height);
    node(STATIC, &Component::Image(Image { url, width, height }))
 }
 

@@ -896,6 +896,10 @@ pub fn open(generation: u64) -> Result<(), String> {
    body.insert(&about_section()?, None);
    body.insert(&node(STATIC, &Component::Divider)?, None);
    body.insert(&support_lines()?, None);
+   // EXPERIMENT: where photos are drawn once as icons, to be rounded.
+   let warm = row(Space::None)?;
+   body.insert(&warm, None);
+   crate::rounded::set_warm(Some(warm));
 
    root.insert(&body, None);
 

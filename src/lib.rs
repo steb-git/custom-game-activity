@@ -26,6 +26,7 @@ mod strings;
 #[cfg(not(test))] mod icons;
 #[cfg(not(test))] mod menu;
 #[cfg(not(test))] mod presence;
+#[cfg(not(test))] mod rounded;
 #[cfg(not(test))] mod state;
 #[cfg(not(test))] mod stores;
 #[cfg(not(test))] mod ui;
@@ -158,6 +159,8 @@ const DEFER_ACCOUNT: u32 = 4;
 const DEFER_SHRINK: u32 = 5;
 /// Counting how long the custom game shows, for its stats.
 const DEFER_STATS: u32 = 6;
+/// EXPERIMENT: rounding the photos (see `rounded`).
+const DEFER_ROUND: u32 = 7;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -279,6 +282,7 @@ impl Plugin for CustomGameActivity {
          DEFER_ACCOUNT => keep_account_button().await,
          DEFER_SHRINK => shrink_posters().await,
          DEFER_STATS => keep_counting().await,
+         DEFER_ROUND => rounded::run().await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }

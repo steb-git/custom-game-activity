@@ -1,0 +1,237 @@
+//! EXPERIMENT (local only, not for release): photos with rounded corners.
+//!
+//! Sunbird draws a page picture with square corners and has no radius
+//! option. But a picture whose source isn't a URL is read through Discord's
+//! asset loader, which Sunbird hooks to serve the SVG icons plugins hand it,
+//! filed under `sunbird/icons/<FNV-1a of the SVG, hex>.svg`. So a photo can be
+//! downloaded, put in an SVG with a rounded clip, drawn once as an icon (which
+//! files it), and from then on shown as a picture from that path.
+//!
+//! This leans on Sunbird's private icon path and on Discord's SVG renderer
+//! drawing an embedded raster `<image>`: either may change with any update.
+
+use std::{
+   cell::RefCell,
+   collections::BTreeMap,
+};
+
+use crate::{
+   DEFER_ROUND,
+   menu::refresh_page,
+   proto::to_base64,
+   sunbird::plugin::{
+      host::{
+         defer,
+         sleep,
+      },
+      http::{
+         Method,
+         Request,
+         fetch,
+      },
+      log::{
+         Level,
+         write,
+      },
+      types::Icon,
+      ui::{
+         Component,
+         Node,
+      },
+   },
+   menu::STATIC,
+};
+
+/// Where Sunbird files plugin icons.
+const ICON_PREFIX: &str = "sunbird/icons/";
+/// Sunbird draws no icon SVG over 64 KiB; base64 grows a photo by a third,
+/// and the SVG around it needs a little room.
+const MAX_PHOTO_BYTES: usize = 46_000;
+/// How long a warm-up icon stays drawn before its path is used.
+const FILE_WAIT_MS: u32 = 400;
+/// The smallest picture worth rounding (spacers are blank 0-1px pictures).
+const MIN_SIDE: u32 = 24;
+
+enum Round {
+   /// Asked for, not fetched yet.
+   Pending,
+   /// The SVG, waiting to be drawn once as an icon.
+   Ready(String),
+   /// Filed: the path to show instead of the URL.
+   Filed(String),
+   /// Too big, not an image, or the download failed: stays square.
+   Failed,
+}
+
+#[derive(Default)]
+struct Rounding {
+   by_key:  BTreeMap<String, Round>,
+   queue:   Vec<(String, String, u32, u32)>,
+   running: bool,
+   /// A row at the foot of the open menu where SVGs are drawn as icons once.
+   warm:    Option<Node>,
+}
+
+thread_local! {
+   static ROUNDING: RefCell<Rounding> = RefCell::default();
+}
+
+/// The source to draw `url` from at `width` x `height`: its rounded copy once
+/// filed, else the URL itself (and the rounded copy is asked for).
+pub fn source(url: &str, width: u32, height: u32) -> String {
+   if !url.starts_with("https://") || width < MIN_SIDE || height < MIN_SIDE {
+      return url.to_owned();
+   }
+   let key = format!("{width}x{height}:{url}");
+   let (shown, start) = ROUNDING.with_borrow_mut(|rounding| {
+      match rounding.by_key.get(&key) {
+         Some(Round::Filed(path)) => (path.clone(), false),
+         Some(_) => (url.to_owned(), false),
+         None => {
+            rounding.by_key.insert(key.clone(), Round::Pending);
+            rounding.queue.push((key, url.to_owned(), width, height));
+            let start = !rounding.running;
+            rounding.running = true;
+            (url.to_owned(), start)
+         },
+      }
+   });
+   if start {
+      defer(DEFER_ROUND, 0);
+   }
+   shown
+}
+
+/// The menu's warm-up row (or `None` once the menu is gone).
+pub fn set_warm(row: Option<Node>) {
+   let start = ROUNDING.with_borrow_mut(|rounding| {
+      rounding.warm = row;
+      let waiting = rounding
+         .by_key
+         .values()
+         .any(|round| matches!(round, Round::Ready(_)));
+      let start = waiting && rounding.warm.is_some() && !rounding.running;
+      if start {
+         rounding.running = true;
+      }
+      start
+   });
+   if start {
+      defer(DEFER_ROUND, 0);
+   }
+}
+
+/// Fetches what's queued, then files the SVGs through the warm-up row.
+pub async fn run() {
+   loop {
+      let next = ROUNDING.with_borrow_mut(|rounding| rounding.queue.pop());
+      let Some((key, url, width, height)) = next else {
+         break;
+      };
+      let round = match rounded_svg(&url, width, height).await {
+         Ok(svg) => Round::Ready(svg),
+         Err(err) => {
+            write(Level::Debug, &format!("rounded {url}: {err}"));
+            Round::Failed
+         },
+      };
+      ROUNDING.with_borrow_mut(|rounding| rounding.by_key.insert(key, round));
+   }
+   file_ready().await;
+   ROUNDING.with_borrow_mut(|rounding| rounding.running = false);
+   // Asked for while this ran.
+   let more = ROUNDING.with_borrow(|rounding| !rounding.queue.is_empty());
+   if more {
+      ROUNDING.with_borrow_mut(|rounding| rounding.running = true);
+      defer(DEFER_ROUND, 0);
+   }
+}
+
+/// Draws every ready SVG once as an icon, so Sunbird files it, then shows
+/// the filed paths.
+async fn file_ready() {
+   let drawn = ROUNDING.with_borrow(|rounding| {
+      let warm = rounding.warm.as_ref()?;
+      let mut drawn = Vec::new();
+      for (key, round) in &rounding.by_key {
+         if let Round::Ready(svg) = round
+            && let Ok(icon) = Node::create(STATIC, &Component::Icon(Icon::Svg(svg.clone())))
+         {
+            warm.insert(&icon, None);
+            drawn.push((key.clone(), icon, filed_path(svg)));
+         }
+      }
+      Some(drawn)
+   });
+   let Some(drawn) = drawn.filter(|drawn| !drawn.is_empty()) else {
+      return;
+   };
+   sleep(FILE_WAIT_MS).await;
+   ROUNDING.with_borrow_mut(|rounding| {
+      for (key, icon, path) in drawn {
+         if let Some(warm) = rounding.warm.as_ref() {
+            warm.remove(&icon);
+         }
+         rounding.by_key.insert(key, Round::Filed(path));
+      }
+   });
+   refresh_page();
+}
+
+/// The photo at `url` in an SVG of `width` x `height` with rounded corners.
+async fn rounded_svg(url: &str, width: u32, height: u32) -> Result<String, String> {
+   let response = fetch(Request {
+      method:  Method::Get,
+      url:     url.to_owned(),
+      headers: vec![],
+      body:    None,
+   })
+   .await
+   .map_err(|err| format!("{err:?}"))?;
+   if response.status >= 400 {
+      return Err(format!("HTTP {}", response.status));
+   }
+   let bytes = response.body;
+   if bytes.len() > MAX_PHOTO_BYTES {
+      return Err(format!("{} bytes, too big for an icon", bytes.len()));
+   }
+   let mime = image_type(&bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
+   let radius = (width.min(height) / 10).clamp(4, 16);
+   // Drawn at twice the size, so it stays sharp on a high-density screen.
+   Ok(format!(
+      concat!(
+         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" "#,
+         r#"width="{w2}" height="{h2}" viewBox="0 0 {w} {h}">"#,
+         r#"<clipPath id="r"><rect width="{w}" height="{h}" rx="{r}" ry="{r}"/></clipPath>"#,
+         r#"<image width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" "#,
+         r#"clip-path="url(#r)" href="data:{mime};base64,{data}" "#,
+         r#"xlink:href="data:{mime};base64,{data}"/></svg>"#
+      ),
+      w = width,
+      h = height,
+      w2 = width * 2,
+      h2 = height * 2,
+      r = radius,
+      mime = mime,
+      data = to_base64(&bytes),
+   ))
+}
+
+/// The image type `bytes` start like.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+   match bytes {
+      [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+      [0xFF, 0xD8, ..] => Some("image/jpeg"),
+      [b'G', b'I', b'F', ..] => Some("image/gif"),
+      [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+      _ => None,
+   }
+}
+
+/// Where Sunbird files `svg` (its `icons::register`): FNV-1a of the source.
+fn filed_path(svg: &str) -> String {
+   let hash = svg.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+      (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+   });
+   format!("{ICON_PREFIX}{hash:016x}.svg")
+}
