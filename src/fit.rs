@@ -49,11 +49,34 @@ pub struct Strip {
 }
 
 /// The photo in `bytes` as rounded SVGs of `width` x `height` together, its
-/// corners `radius` round.
-pub fn rounded(bytes: &[u8], width: u32, height: u32, radius: u32) -> Result<Vec<Strip>, String> {
+/// corners `radius` round. `icon`: a game's icon, rounded only when it's a
+/// full square; one of another shape, or with see-through corners (a shape
+/// of its own), is refused, and stays as it is.
+pub fn rounded(
+   bytes: &[u8],
+   width: u32,
+   height: u32,
+   radius: u32,
+   icon: bool,
+) -> Result<Vec<Strip>, String> {
    let mime = image_type(bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
-   // Small enough as it is: the SVG crops and scales it.
-   if bytes.len() <= MAX_JPEG_BYTES {
+   let size = dimensions(bytes, mime);
+   if icon {
+      let (from_w, from_h) = size.ok_or("an icon of unknown size")?;
+      if !same_shape(from_w, from_h, 1, 1) {
+         return Err(format!("a {from_w}x{from_h} icon isn't square"));
+      }
+   }
+   // A picture that may have see-through parts is looked at, for an icon's
+   // corners, or to be made smaller.
+   let see_through = mime != "image/jpeg";
+   // Small enough as it is, and already the shape it's shown at (else the
+   // SVG would have to crop it, and a renderer that doesn't leaves bars at
+   // its sides): it goes in untouched.
+   let fits_as_is = bytes.len() <= MAX_JPEG_BYTES
+      && size.is_none_or(|(from_w, from_h)| same_shape(from_w, from_h, width, height))
+      && !(icon && see_through);
+   if fits_as_is {
       let svg = svg(
          mime,
          bytes,
@@ -66,7 +89,12 @@ pub fn rounded(bytes: &[u8], width: u32, height: u32, radius: u32) -> Result<Vec
          return Ok(vec![Strip { svg, width }]);
       }
    }
-   let (pixels, from_w, from_h) = decode(bytes, mime)?;
+   let (raw, channels, from_w, from_h) = decode(bytes, mime)?;
+   if icon && !corners_solid(&raw, channels, from_w, from_h) {
+      return Err("an icon with see-through corners".to_owned());
+   }
+   let pixels = to_rgb(&raw, channels);
+   drop(raw);
    let fitted = fill(&pixels, from_w, from_h, width, height)?;
    drop(pixels);
    for quality in QUALITIES {
@@ -203,9 +231,64 @@ fn check_size(width: u32, height: u32) -> Result<(), String> {
    Ok(())
 }
 
-/// `bytes` (a `mime` picture) as RGB pixels, and their width and height:
-/// a size too big to decode is refused before anything is decoded.
-fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, u32, u32), String> {
+/// Whether `from_w` x `from_h` is the shape of `width` x `height`, give or
+/// take 1%.
+fn same_shape(from_w: u32, from_h: u32, width: u32, height: u32) -> bool {
+   let picture = u64::from(from_w) * u64::from(height);
+   let wanted = u64::from(from_h) * u64::from(width);
+   picture.abs_diff(wanted) * 100 <= wanted
+}
+
+/// The size `bytes` (a `mime` picture) says it is, read from its header.
+fn dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
+   match mime {
+      "image/jpeg" => {
+         let mut decoder = JpegDecoder::new(bytes);
+         decoder.decode_headers().ok()?;
+         let info = decoder.info()?;
+         Some((u32::from(info.width), u32::from(info.height)))
+      },
+      "image/png" => {
+         let reader = png::Decoder::new(Cursor::new(bytes)).read_info().ok()?;
+         Some((reader.info().width, reader.info().height))
+      },
+      "image/webp" => {
+         image_webp::WebPDecoder::new(Cursor::new(bytes))
+            .ok()
+            .map(|decoder| decoder.dimensions())
+      },
+      // GIF: its logical screen size, two little-endian u16s after "GIF89a".
+      _ => {
+         let size = bytes.get(6..10)?;
+         Some((
+            u32::from(u16::from_le_bytes([size[0], size[1]])),
+            u32::from(u16::from_le_bytes([size[2], size[3]])),
+         ))
+      },
+   }
+}
+
+/// Whether all four corners of `pixels` (`channels` per pixel, `width` x
+/// `height`) are solid: a square icon's are, a shaped one's see-through.
+fn corners_solid(pixels: &[u8], channels: usize, width: u32, height: u32) -> bool {
+   // Only grey + alpha and RGBA have see-through parts.
+   if channels != 2 && channels != 4 {
+      return true;
+   }
+   let (w, h) = (width as usize, height as usize);
+   [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+      .iter()
+      .all(|(x, y)| {
+         pixels
+            .get((y * w + x) * channels + channels - 1)
+            .is_some_and(|alpha| *alpha >= 250)
+      })
+}
+
+/// `bytes` (a `mime` picture) as pixels, how many channels each (grey, grey
+/// + alpha, RGB or RGBA), and their width and height: a size too big to
+/// decode is refused before anything is decoded.
+fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, usize, u32, u32), String> {
    let (pixels, channels, width, height) = match mime {
       "image/jpeg" => {
          let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
@@ -267,7 +350,7 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, u32, u32), String> {
          pixels.len()
       ));
    }
-   Ok((to_rgb(&pixels, channels), width, height))
+   Ok((pixels, channels, width, height))
 }
 
 /// Pixels of `channels` (grey, grey + alpha, RGB or RGBA) as RGB, see-through
@@ -379,7 +462,7 @@ mod tests {
       // Steam's hero art is 3840x1240; a quarter of that keeps the test quick.
       let photo = encode(&noise(960, 310), 960, 310, 95).unwrap();
       assert!(photo.len() > MAX_JPEG_BYTES);
-      let strips = rounded(&photo, 910, 294, 10).unwrap();
+      let strips = rounded(&photo, 910, 294, 10, false).unwrap();
       assert!(!strips.is_empty() && strips.len() <= MAX_STRIPS as usize);
       assert_eq!(strips.iter().map(|strip| strip.width).sum::<u32>(), 910);
       for strip in &strips {
@@ -397,7 +480,7 @@ mod tests {
          .encode(&grey, 400, 300, ColorType::Luma)
          .unwrap();
       assert!(photo.len() > MAX_JPEG_BYTES);
-      let strips = rounded(&photo, 200, 150, 10).unwrap();
+      let strips = rounded(&photo, 200, 150, 10, false).unwrap();
       assert_eq!(strips.iter().map(|strip| strip.width).sum::<u32>(), 200);
    }
 
@@ -408,10 +491,53 @@ mod tests {
       assert!(check_size(3840, 1240).is_ok());
    }
 
+   /// An RGBA PNG of `size` x `size`, its corners see-through when `shaped`.
+   fn png_icon(size: u32, shaped: bool) -> Vec<u8> {
+      let mut pixels = Vec::new();
+      for y in 0..size {
+         for x in 0..size {
+            let corner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
+            pixels.extend_from_slice(&[200, 100, 50, if shaped && corner { 0 } else { 255 }]);
+         }
+      }
+      let mut out = Vec::new();
+      let mut encoder = png::Encoder::new(&mut out, size, size);
+      encoder.set_color(png::ColorType::Rgba);
+      encoder.set_depth(png::BitDepth::Eight);
+      encoder
+         .write_header()
+         .unwrap()
+         .write_image_data(&pixels)
+         .unwrap();
+      out
+   }
+
+   #[test]
+   fn a_photo_of_another_shape_is_cropped_to_it() {
+      // 16:9 into a 2.15:1 banner: cut to the banner's shape here, so no
+      // renderer leaves bars at its sides.
+      let photo = encode(&noise(160, 90), 160, 90, 80).unwrap();
+      let strips = rounded(&photo, 172, 80, 10, false).unwrap();
+      assert_eq!(strips.len(), 1);
+      assert!(strips[0].svg.contains(r#"preserveAspectRatio="none""#));
+      assert!(!strips[0].svg.contains(&to_base64(&photo)));
+   }
+
+   #[test]
+   fn only_a_full_square_icon_is_rounded() {
+      assert!(rounded(&png_icon(64, false), 156, 156, 10, true).is_ok());
+      assert!(rounded(&png_icon(64, true), 156, 156, 10, true).is_err());
+      let wide = encode(&noise(80, 40), 80, 40, 80).unwrap();
+      assert!(rounded(&wide, 156, 156, 10, true).is_err());
+      // A square JPEG has no see-through parts.
+      let square = encode(&noise(64, 64), 64, 64, 80).unwrap();
+      assert!(rounded(&square, 156, 156, 10, true).is_ok());
+   }
+
    #[test]
    fn a_small_photo_goes_in_as_it_is() {
       let photo = encode(&noise(40, 60), 40, 60, 80).unwrap();
-      let strips = rounded(&photo, 120, 180, 10).unwrap();
+      let strips = rounded(&photo, 120, 180, 10, false).unwrap();
       assert_eq!(strips.len(), 1);
       assert!(strips[0].svg.contains("xMidYMid slice"));
       assert!(strips[0].svg.contains(&to_base64(&photo)));

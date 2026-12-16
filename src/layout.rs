@@ -304,10 +304,9 @@ pub const LABEL_LINE: u32 = 34;
 const LINE_GAP: u32 = 4;
 /// A Discord badge pill's height, in pixels.
 pub const BADGE_PX: u32 = 16;
-/// Sunbird's spacing scale, in pixels (`Space::Xs` to `Space::Md`).
+/// Sunbird's spacing scale, in pixels (`Space::Xs` and `Space::Sm`).
 pub const GAP_XS: u32 = 4;
 pub const GAP_SM: u32 = 8;
-pub const GAP_MD: u32 = 12;
 
 /// How tall a text of `lines` lines of `line` half pixels each is, in
 /// pixels, rounded up.
@@ -383,17 +382,6 @@ pub fn padded_label(label: &str, width: u32) -> String {
    }
    padded
 }
-/// About how wide `label` is drawn as a heading (17px against body text's
-/// 13.5px), in pixels.
-#[expect(
-   clippy::cast_possible_truncation,
-   clippy::cast_sign_loss,
-   reason = "a small pixel count"
-)]
-pub fn heading_px(label: &str) -> u32 {
-   (width_px(label) * 34.0 / 27.0) as u32 + 4
-}
-
 /// How far a dialog's title may run, in pixels. Measured on a Large dialog
 /// (960px): the title starts 40px in and the close button's X 930px in.
 /// 848 ends it about 888px in: [`title_px`] is an estimate, and a title that

@@ -50,7 +50,6 @@ use crate::{
       DETAILS_TEXT_PX,
       DIALOG_TITLE_PX,
       FACT_PX,
-      GAP_MD,
       GAP_SM,
       GAP_XS,
       GLANCE_PANE,
@@ -89,8 +88,6 @@ use crate::{
       TILE_W,
       TOP_FRAME_TALL,
       YELLOW,
-      button_px,
-      heading_px,
       lines_px,
       logo_size,
       padded_label,
@@ -184,6 +181,7 @@ use crate::{
       framed_split,
       glyph,
       icon_node,
+      icon_picture,
       input,
       node,
       pane,
@@ -1583,45 +1581,6 @@ fn details_button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, Str
    node(tag, &button_component(label, None, style, false))
 }
 
-/// `left` on the page's left margin and `right` pushed to its right one, on
-/// one line: Sunbird rows don't spread their items, so the gap between is
-/// a spacer as wide as what's left (`right_px` being about how wide `right`
-/// is, `left_px` the same for `left`).
-fn spread(left: &Node, left_px: u32, right: &Node, right_px: u32) -> Result<Node, String> {
-   let line = row(Space::None)?;
-   line.insert(left, None);
-   // A few pixels short, so an estimate a little low can't push past the
-   // margin.
-   line.insert(
-      &spacer(BANNER_W.saturating_sub(left_px + right_px + 8), 0)?,
-      None,
-   );
-   line.insert(right, None);
-   unstretched(&line)
-}
-
-/// A row of the details view's buttons, each after its store's logo when
-/// it has one, and about how wide it is.
-fn button_group(buttons: &[(u32, &str, ButtonStyle, Option<bool>)]) -> Result<(Node, u32), String> {
-   let group = row(Space::Xs)?;
-   let mut px = 0;
-   for (at, (tag, label, style, logo)) in buttons.iter().enumerate() {
-      if at > 0 {
-         // A wider gap before a logo, so it reads as its button's.
-         let gap = if logo.is_some() { GAP_MD } else { 0 };
-         group.insert(&spacer(gap, 0)?, None);
-         px += GAP_XS * 2 + gap;
-      }
-      if let Some(steam) = logo {
-         group.insert(&icon_node(store_logo(*steam))?, None);
-         px += ICON_PX + GAP_XS;
-      }
-      group.insert(&details_button(*tag, label, *style)?, None);
-      px += button_px(label);
-   }
-   Ok((group, px))
-}
-
 /// Where this game stands among every game with a stat: its place by one
 /// stat and how many games have that stat at all, if it has it.
 #[derive(Clone, Copy, Default)]
@@ -1831,7 +1790,7 @@ fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), S
          None,
       );
       // The game's icon keeps its own design.
-      centred.insert(&square_picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
+      centred.insert(&icon_picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
       glance.insert(&centred, None);
       heights.push(GLANCE_ICON);
    }
@@ -1928,7 +1887,10 @@ fn info_frame(
          DETAILS_POSTER_H
       },
       Some((url, false)) => {
-         poster.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None);
+         poster.insert(
+            &icon_picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?,
+            None,
+         );
          DETAILS_ICON
       },
       None => 0,
@@ -1994,20 +1956,11 @@ fn details_view(
    details: &DetailsState<'_>,
 ) -> Result<Node, String> {
    let view = column(Space::Lg)?;
-   let (back, back_px) = button_group(&[(DETAILS_BACK, "Back", ButtonStyle::Secondary, None)])?;
-   let title = "Game Details";
+   // Just the BETA pill up top: the dialog's title names the page, and its
+   // footer has the way back.
    let heading = row(Space::Sm)?;
-   heading.insert(&text(title, TextStyle::Heading)?, None);
    heading.insert(&badge("BETA", crate::layout::BLURPLE)?, None);
-   view.insert(
-      &spread(
-         &heading,
-         heading_px(title) + GAP_SM + pill_px("BETA"),
-         &back,
-         back_px,
-      )?,
-      None,
-   );
+   view.insert(&unstretched(&heading)?, None);
    let ready = match details {
       DetailsState::Ready(details) => Some(*details),
       _ => None,

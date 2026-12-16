@@ -436,9 +436,19 @@ pub fn square_picture(url: String, width: u32, height: u32) -> Result<Node, Stri
 }
 
 pub fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
-   // EXPERIMENT: the rounded copy once it's filed, in strips side by side
-   // for a big photo.
-   match crate::rounded::source(&url, width, height) {
+   rounded_picture(url, width, height, false)
+}
+
+/// A game's icon, rounded like a photo only when it's a full square: one
+/// with see-through corners (a shape of its own) is kept as it is.
+pub fn icon_picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+   rounded_picture(url, width, height, true)
+}
+
+/// EXPERIMENT: the rounded copy of `url` once it's filed, in strips side by
+/// side for a big photo; `icon`: only if it's a full square.
+fn rounded_picture(url: String, width: u32, height: u32, icon: bool) -> Result<Node, String> {
+   match crate::rounded::source(&url, width, height, icon) {
       crate::rounded::Shown::Url(url) => {
          node(STATIC, &Component::Image(Image { url, width, height }))
       },

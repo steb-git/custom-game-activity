@@ -122,7 +122,8 @@ struct Piece {
    width: u32,
 }
 
-/// A picture at one size, by `<w>x<h>:<url>`.
+/// A picture at one size, by `<w>x<h>:<mode>:<url>` (mode `p` a photo, `i` an
+/// icon, rounded only when it's a full square).
 enum Round {
    /// Waiting for its photo, or to be made.
    Waiting,
@@ -190,11 +191,12 @@ thread_local! {
 /// How to draw `url` at `width` x `height`: its rounded strips once filed,
 /// else the URL itself (and the rounded copy is made). Called while the menu
 /// is built, inside [`with`]: it only schedules work.
-pub fn source(url: &str, width: u32, height: u32) -> Shown {
+pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
    if !url.starts_with("https://") || width < MIN_SIDE || height < MIN_SIDE {
       return Shown::Url(url.to_owned());
    }
-   let key = format!("{width}x{height}:{url}");
+   let mode = if icon { 'i' } else { 'p' };
+   let key = format!("{width}x{height}:{mode}:{url}");
    let filed = ROUNDING.with_borrow_mut(|rounding| {
       let at = now();
       rounding.used.insert(url.to_owned(), at);
@@ -359,7 +361,7 @@ async fn make_all() {
 
 /// Makes the picture at `key` from its downloaded photo.
 fn make(key: &str) {
-   let Some((width, height, url)) = parse_key(key) else {
+   let Some((width, height, icon, url)) = parse_key(key) else {
       return;
    };
    let bytes = ROUNDING.with_borrow(|rounding| {
@@ -378,7 +380,7 @@ fn make(key: &str) {
       });
       return;
    };
-   let round = match rounded(&bytes, width, height, RADIUS_PX) {
+   let round = match rounded(&bytes, width, height, RADIUS_PX, icon) {
       Ok(strips) => {
          Round::Made(
             strips
@@ -576,16 +578,18 @@ fn sweep(rounding: &mut Rounding, at: u64) {
    }
 }
 
-/// `<w>x<h>:<url>` split up.
-fn parse_key(key: &str) -> Option<(u32, u32, &str)> {
-   let (size, url) = key.split_once(':')?;
+/// `<w>x<h>:<mode>:<url>` split up: the size, whether it's an icon, the
+/// address.
+fn parse_key(key: &str) -> Option<(u32, u32, bool, &str)> {
+   let (size, rest) = key.split_once(':')?;
+   let (mode, url) = rest.split_once(':')?;
    let (width, height) = size.split_once('x')?;
-   Some((width.parse().ok()?, height.parse().ok()?, url))
+   Some((width.parse().ok()?, height.parse().ok()?, mode == "i", url))
 }
 
-/// The address in a `<w>x<h>:<url>` key.
+/// The address in a key.
 fn url_of(key: &str) -> Option<&str> {
-   parse_key(key).map(|(_, _, url)| url)
+   parse_key(key).map(|(_, _, _, url)| url)
 }
 
 /// The bytes at `url`.
