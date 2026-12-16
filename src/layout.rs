@@ -304,9 +304,10 @@ pub const LABEL_LINE: u32 = 34;
 const LINE_GAP: u32 = 4;
 /// A Discord badge pill's height, in pixels.
 pub const BADGE_PX: u32 = 16;
-/// Sunbird's spacing scale, in pixels (`Space::Xs` and `Space::Sm`).
+/// Sunbird's spacing scale, in pixels (`Space::Xs` to `Space::Md`).
 pub const GAP_XS: u32 = 4;
 pub const GAP_SM: u32 = 8;
+pub const GAP_MD: u32 = 12;
 
 /// How tall a text of `lines` lines of `line` half pixels each is, in
 /// pixels, rounded up.

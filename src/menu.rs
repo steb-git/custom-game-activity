@@ -50,6 +50,7 @@ use crate::{
       DETAILS_TEXT_PX,
       DIALOG_TITLE_PX,
       FACT_PX,
+      GAP_MD,
       GAP_SM,
       GAP_XS,
       GLANCE_PANE,
@@ -88,6 +89,7 @@ use crate::{
       TILE_W,
       TOP_FRAME_TALL,
       YELLOW,
+      button_px,
       lines_px,
       logo_size,
       padded_label,
@@ -1349,7 +1351,9 @@ fn shelf(
             } else {
                LIST_ART_W
             };
-            let cell = aligned_column(Space::None, Align::Center)?;
+            // Start-aligned: a column in a row takes a share of its width,
+            // and would centre the art in it.
+            let cell = aligned_column(Space::None, Align::Start)?;
             cell.insert(&spacer(width, 0)?, None);
             if url.is_empty() {
                cell.insert(
@@ -1370,6 +1374,10 @@ fn shelf(
          line.insert(&load(at)?, None);
          line.insert(&remove(at)?, None);
          line.insert(&page(at)?, None);
+         // A line between games.
+         if at > 0 {
+            list.insert(&node(STATIC, &Component::Divider)?, None);
+         }
          list.insert(&line, None);
       }
       block.insert(&list, None);
@@ -1579,6 +1587,45 @@ fn frame_title(label: &str) -> Result<Node, String> {
 /// A button of the details view.
 fn details_button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, String> {
    node(tag, &button_component(label, None, style, false))
+}
+
+/// `left` on the page's left margin and `right` pushed to its right one, on
+/// one line: Sunbird rows don't spread their items, so the gap between is
+/// a spacer as wide as what's left (`right_px` being about how wide `right`
+/// is, `left_px` the same for `left`).
+fn spread(left: &Node, left_px: u32, right: &Node, right_px: u32) -> Result<Node, String> {
+   let line = row(Space::None)?;
+   line.insert(left, None);
+   // A few pixels short, so an estimate a little low can't push past the
+   // margin.
+   line.insert(
+      &spacer(BANNER_W.saturating_sub(left_px + right_px + 8), 0)?,
+      None,
+   );
+   line.insert(right, None);
+   unstretched(&line)
+}
+
+/// A row of the details view's buttons, each after its store's logo when
+/// it has one, and about how wide it is.
+fn button_group(buttons: &[(u32, &str, ButtonStyle, Option<bool>)]) -> Result<(Node, u32), String> {
+   let group = row(Space::Xs)?;
+   let mut px = 0;
+   for (at, (tag, label, style, logo)) in buttons.iter().enumerate() {
+      if at > 0 {
+         // A wider gap before a logo, so it reads as its button's.
+         let gap = if logo.is_some() { GAP_MD } else { 0 };
+         group.insert(&spacer(gap, 0)?, None);
+         px += GAP_XS * 2 + gap;
+      }
+      if let Some(steam) = logo {
+         group.insert(&icon_node(store_logo(*steam))?, None);
+         px += ICON_PX + GAP_XS;
+      }
+      group.insert(&details_button(*tag, label, *style)?, None);
+      px += button_px(label);
+   }
+   Ok((group, px))
 }
 
 /// Where this game stands among every game with a stat: its place by one
@@ -1956,21 +2003,30 @@ fn details_view(
    details: &DetailsState<'_>,
 ) -> Result<Node, String> {
    let view = column(Space::Lg)?;
-   // Just the BETA pill up top: the dialog's title names the page, and its
-   // footer has the way back.
-   let heading = row(Space::Sm)?;
-   heading.insert(&badge("BETA", crate::layout::BLURPLE)?, None);
-   view.insert(&unstretched(&heading)?, None);
+   // The BETA pill on the left and Back on the right (the dialog's title
+   // names the page), close over the banner.
+   let top = column(Space::Sm)?;
+   let (back, back_px) = button_group(&[(DETAILS_BACK, "Back", ButtonStyle::Secondary, None)])?;
+   top.insert(
+      &spread(
+         &badge("BETA", crate::layout::BLURPLE)?,
+         pill_px("BETA"),
+         &back,
+         back_px,
+      )?,
+      None,
+   );
    let ready = match details {
       DetailsState::Ready(details) => Some(*details),
       _ => None,
    };
    if let Some(details) = ready.filter(|details| !details.banner.is_empty()) {
-      view.insert(
+      top.insert(
          &unstretched(&picture(details.banner.clone(), BANNER_W, BANNER_H)?)?,
          None,
       );
    }
+   view.insert(&top, None);
 
    view.insert(&info_frame(game, art, details)?, None);
 
