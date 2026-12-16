@@ -82,6 +82,7 @@ use crate::{
       STATUS_LABEL_W,
       STATUS_PANE,
       STATUS_X,
+      TILE_ICON,
       TILE_TEXT_H,
       TILE_W,
       TOP_FRAME_TALL,
@@ -1158,12 +1159,17 @@ fn blank_lines() -> Result<Node, String> {
 /// How wide a list's art is: the placeholder's two icons.
 const LIST_ART_W: u32 = ICON_PX * 2;
 
-/// How tall a tile's art is: a poster, or a square icon.
-const fn art_height(art: Option<&(String, bool)>) -> u32 {
+/// How big a tile's art is: a poster, or a square icon.
+const fn art_size(art: Option<&(String, bool)>) -> (u32, u32) {
    match art {
-      Some((_, true)) => POSTER_H,
-      _ => POSTER_W,
+      Some((_, true)) => (POSTER_W, POSTER_H),
+      _ => (TILE_ICON, TILE_ICON),
    }
+}
+
+/// How tall a tile's art is.
+const fn art_height(art: Option<&(String, bool)>) -> u32 {
+   art_size(art).1
 }
 
 /// One game in a grid: its art, its name on two lines, then its buttons.
@@ -1189,7 +1195,8 @@ fn tile(
          );
       },
       Some((url, _)) => {
-         art_box.insert(&picture(url.clone(), POSTER_W, art_height(art))?, None);
+         let (width, height) = art_size(art);
+         art_box.insert(&picture(url.clone(), width, height)?, None);
       },
       None => {},
    }
@@ -1307,7 +1314,7 @@ fn shelf(
          .iter()
          .map(|(_, poster)| art_height(poster.as_ref()))
          .max()
-         .unwrap_or(POSTER_W);
+         .unwrap_or(TILE_ICON);
       let mut tiles = Vec::with_capacity(games.len());
       for (at, (game, poster)) in (0u32..).zip(games) {
          tiles.push(tile(

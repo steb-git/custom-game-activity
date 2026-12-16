@@ -15,8 +15,12 @@ pub const BLURPLE: u32 = 0x58_65_F2;
 /// Sizes, in pixels.
 pub const CARD_ART: u32 = 72;
 pub const PREDICTION_ART: u32 = 36;
-pub const POSTER_W: u32 = 80;
-pub const POSTER_H: u32 = 120;
+/// A grid tile's 2:3 poster: nearly the tile's width, and a whole number of
+/// placeholder icons (6 x 9) for a game with none.
+pub const POSTER_W: u32 = 120;
+pub const POSTER_H: u32 = 180;
+/// A grid tile's square icon, when Art is Square or a game has no poster.
+pub const TILE_ICON: u32 = 80;
 
 /// How many predictions show under the search box.
 pub const PREDICTED: usize = 5;
