@@ -46,9 +46,13 @@ use crate::{
 
 /// Where Sunbird files plugin icons.
 const ICON_PREFIX: &str = "sunbird/icons/";
-/// Sunbird draws no icon SVG over 64 KiB; base64 grows a photo by a third,
-/// and the SVG around it needs a little room.
-const MAX_PHOTO_BYTES: usize = 46_000;
+/// Sunbird files no icon SVG over 64 KiB (`icons::register`): one a photo
+/// is put in must stay under it, or its path never exists and the picture
+/// shows blank.
+const MAX_SVG_BYTES: usize = 64 * 1024;
+/// Base64 grows a photo by a third, and the SVG around it needs a little
+/// room: a photo over this can't fit.
+const MAX_PHOTO_BYTES: usize = 48_000;
 /// How long a warm-up icon stays drawn before its path is used.
 const FILE_WAIT_MS: u32 = 400;
 /// The smallest picture worth rounding (spacers are blank 0-1px pictures).
@@ -200,14 +204,14 @@ async fn rounded_svg(url: &str, width: u32, height: u32) -> Result<String, Strin
    let mime = image_type(&bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
    let radius = (width.min(height) / 10).clamp(4, 16);
    // Drawn at twice the size, so it stays sharp on a high-density screen.
-   Ok(format!(
+   let svg = format!(
       concat!(
          r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" "#,
          r#"width="{w2}" height="{h2}" viewBox="0 0 {w} {h}">"#,
          r#"<clipPath id="r"><rect width="{w}" height="{h}" rx="{r}" ry="{r}"/></clipPath>"#,
          r#"<image width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" "#,
-         r#"clip-path="url(#r)" href="data:{mime};base64,{data}" "#,
-         r#"xlink:href="data:{mime};base64,{data}"/></svg>"#
+         // The photo once only: `xlink:href`, which every SVG reader takes.
+         r#"clip-path="url(#r)" xlink:href="data:{mime};base64,{data}"/></svg>"#
       ),
       w = width,
       h = height,
@@ -216,7 +220,14 @@ async fn rounded_svg(url: &str, width: u32, height: u32) -> Result<String, Strin
       r = radius,
       mime = mime,
       data = to_base64(&bytes),
-   ))
+   );
+   if svg.len() > MAX_SVG_BYTES {
+      return Err(format!(
+         "{} bytes of SVG, over Sunbird's icon limit",
+         svg.len()
+      ));
+   }
+   Ok(svg)
 }
 
 /// The image type `bytes` start like.
