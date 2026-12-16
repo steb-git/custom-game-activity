@@ -4,13 +4,15 @@
 //! option. But a picture whose source isn't a URL is read through Discord's
 //! asset loader, which Sunbird hooks to serve the SVG icons plugins hand it,
 //! filed under `sunbird/icons/<FNV-1a of the SVG, hex>.svg` when one is first
-//! drawn. So a photo can be downloaded, put in an SVG with a rounded clip,
-//! drawn once as an icon (which files it), and from then on shown as a
-//! picture from that path.
+//! drawn. So a photo can be downloaded, put in an SVG with a rounded clip
+//! ([`crate::fit`]), drawn once as an icon (which files it), and from then on
+//! shown as a picture from that path: one, or a few side by side for a big
+//! photo.
 //!
 //! Kept quick: photos download a few at a time, each address once whatever
-//! sizes it's shown at; each SVG is drawn as soon as its photo is in, and all
-//! the ones drawn meanwhile are shown together after one short wait.
+//! sizes it's shown at; each picture is drawn as soon as it's made, and the
+//! ones drawn meanwhile are shown together after one short wait. Kept small:
+//! photos and pictures unused for a while are let go.
 //!
 //! This leans on Sunbird's private icon path and on Discord's SVG renderer
 //! drawing an embedded raster `<image>`: either may change with any update.
@@ -26,16 +28,14 @@ use std::{
 
 use crate::{
    DEFER_ROUND,
+   fit::{
+      Strip,
+      rounded,
+   },
    layout::PIECE_PX,
    menu::{
       STATIC,
       refresh_page,
-   },
-   proto::to_base64,
-   state::with,
-   stores::{
-      MEDIA_PROXY,
-      external_asset,
    },
    sunbird::plugin::{
       host::{
@@ -62,37 +62,40 @@ use crate::{
 
 /// Where Sunbird files plugin icons.
 const ICON_PREFIX: &str = "sunbird/icons/";
-/// Sunbird files no icon SVG over 64 KiB (`icons::register`): one a photo
-/// is put in must stay under it, or its path never exists and the picture
-/// shows blank.
-const MAX_SVG_BYTES: usize = 64 * 1024;
-/// Base64 grows a photo by a third, and the SVG around it needs a little
-/// room: a photo over this can't fit.
-const MAX_PHOTO_BYTES: usize = 48_000;
 /// The corners' radius, the menu's frames' own: their corner piece is a
 /// quarter circle of 12 in a 24-unit box drawn [`PIECE_PX`] wide.
 const RADIUS_PX: u32 = PIECE_PX / 2;
-/// How many photos download at once.
+/// The largest photo downloaded: Steam's hero art is well under it.
+const MAX_DOWNLOAD_BYTES: usize = 6 * 1024 * 1024;
+/// How many photos download (and are made into pictures) at once.
 const WORKERS: u64 = 4;
-/// `host::defer` id of the pass that shows filed SVGs (below it, workers).
+/// `host::defer` id of the pass that shows filed pictures (below it, the
+/// workers).
 const FILER: u64 = u64::MAX;
 /// How long drawn icons stay before their paths are used: Sunbird files an
 /// icon when Discord first draws it, a frame or two after it's added.
 const FILE_WAIT_MS: u32 = 120;
+/// The smallest picture worth rounding (spacers are blank 0-1px pictures).
+const MIN_SIDE: u32 = 24;
 /// Sunbird keeps every icon filed until Discord closes, in 1,024 slots shared
 /// by all plugins, and a plugin can't take one back: past this many, new
 /// pictures stay square, and the ones already rounded keep theirs.
 const MAX_SLOTS: usize = 300;
-/// A downloaded photo unused this long is let go (its rounded copies stay):
-/// a new size of it downloads it again.
+/// A downloaded photo unused this long is let go (its pictures stay): a new
+/// size of it downloads it again.
 const PHOTO_IDLE_MS: u64 = 5 * 60 * 1000;
 /// A picture unused this long is forgotten. Shown again, it's made again,
-/// and as the same SVG it gets the slot it had, not a new one.
+/// and as the same SVGs it gets the slots it had, not new ones.
 const FORGET_IDLE_MS: u64 = 30 * 60 * 1000;
 /// How often the idle ones are looked for.
 const SWEEP_EVERY_MS: u64 = 60 * 1000;
-/// The smallest picture worth rounding (spacers are blank 0-1px pictures).
-const MIN_SIDE: u32 = 24;
+
+/// How to draw a picture: its address, or its rounded strips' filed paths
+/// and widths, side by side.
+pub enum Shown {
+   Url(String),
+   Strips(Vec<(String, u32)>),
+}
 
 /// A photo's download, by address.
 enum Photo {
@@ -101,26 +104,39 @@ enum Photo {
    Failed,
 }
 
+/// One rounded SVG to file, where it'll be filed, and how wide it's drawn.
+struct Piece {
+   svg:   String,
+   path:  String,
+   width: u32,
+}
+
 /// A picture at one size, by `<w>x<h>:<url>`.
 enum Round {
-   /// Waiting for its photo (or for a menu to draw it in).
+   /// Waiting for its photo, or to be made.
    Waiting,
-   /// Drawn as an icon: the path it's filed under, used after the wait.
-   Filing(String),
-   /// Filed: the path to show instead of the URL.
-   Filed(String),
-   /// Too big or not an image: stays square.
+   /// Made, waiting for a menu to draw it in.
+   Made(Vec<Piece>),
+   /// Drawn as icons, shown after the filer's wait.
+   Filing(Vec<Piece>),
+   /// Filed: the paths to show instead of the URL.
+   Filed(Vec<(String, u32)>),
+   /// Not an image, too big, or over the slots: stays square.
    Failed,
+}
+
+/// Work for the download workers.
+enum Job {
+   Download(String),
+   /// Make the picture at this key from its downloaded photo.
+   Make(String),
 }
 
 #[derive(Default)]
 struct Rounding {
    photos:   BTreeMap<String, Photo>,
    rounds:   BTreeMap<String, Round>,
-   /// The size each address was first asked at, for a smaller copy when its
-   /// photo is too big.
-   sizes:    BTreeMap<String, (u32, u32)>,
-   queue:    Vec<String>,
+   jobs:     Vec<Job>,
    workers:  u64,
    filing:   bool,
    /// A row at the foot of the open menu where SVGs are drawn as icons once,
@@ -138,37 +154,46 @@ thread_local! {
    static ROUNDING: RefCell<Rounding> = RefCell::default();
 }
 
-/// The source to draw `url` from at `width` x `height`: its rounded copy once
-/// filed, else the URL itself (and the rounded copy is made).
-pub fn source(url: &str, width: u32, height: u32) -> String {
+/// How to draw `url` at `width` x `height`: its rounded strips once filed,
+/// else the URL itself (and the rounded copy is made).
+pub fn source(url: &str, width: u32, height: u32) -> Shown {
    if !url.starts_with("https://") || width < MIN_SIDE || height < MIN_SIDE {
-      return url.to_owned();
+      return Shown::Url(url.to_owned());
    }
    let key = format!("{width}x{height}:{url}");
    let filed = ROUNDING.with_borrow_mut(|rounding| {
       let at = now();
       rounding.used.insert(url.to_owned(), at);
       sweep(rounding, at);
-      if let Some(Round::Filed(path)) = rounding.rounds.get(&key) {
-         return Some(path.clone());
+      if let Some(Round::Filed(strips)) = rounding.rounds.get(&key) {
+         return Some(strips.clone());
       }
       if !rounding.rounds.contains_key(&key) {
-         rounding.rounds.insert(key, Round::Waiting);
-         rounding
-            .sizes
-            .entry(url.to_owned())
-            .or_insert((width, height));
-         if !rounding.photos.contains_key(url) {
-            rounding.photos.insert(url.to_owned(), Photo::Loading);
-            rounding.queue.push(url.to_owned());
-         }
+         let round = match rounding.photos.get(url) {
+            None => {
+               rounding.photos.insert(url.to_owned(), Photo::Loading);
+               rounding.jobs.push(Job::Download(url.to_owned()));
+               Round::Waiting
+            },
+            Some(Photo::Ready(_)) => {
+               rounding.jobs.push(Job::Make(key.clone()));
+               Round::Waiting
+            },
+            // Made when its photo lands.
+            Some(Photo::Loading) => Round::Waiting,
+            Some(Photo::Failed) => Round::Failed,
+         };
+         rounding.rounds.insert(key, round);
       }
       None
    });
-   filed.unwrap_or_else(|| {
-      start();
-      url.to_owned()
-   })
+   filed.map_or_else(
+      || {
+         start();
+         Shown::Url(url.to_owned())
+      },
+      Shown::Strips,
+   )
 }
 
 /// The menu's warm-up row (or `None` once the menu is gone).
@@ -178,30 +203,30 @@ pub fn set_warm(row: Option<Node>) {
       rounding.drawn.clear();
       // Icons drawn in a closed menu were never filed: draw them again.
       for round in rounding.rounds.values_mut() {
-         if matches!(round, Round::Filing(_)) {
-            *round = Round::Waiting;
+         if let Round::Filing(pieces) = round {
+            *round = Round::Made(std::mem::take(pieces));
          }
       }
    });
    start();
 }
 
-/// A download worker or the filer, by `host::defer` id.
+/// A worker or the filer, by `host::defer` id.
 pub async fn run(id: u64) {
    if id == FILER {
       file_drawn().await;
    } else {
-      download_queued().await;
+      work().await;
    }
 }
 
-/// Starts workers for what's queued, and draws what's ready.
+/// Starts workers for the jobs waiting, and draws what's made.
 fn start() {
    let (workers, file) = ROUNDING.with_borrow_mut(|rounding| {
-      let wanted = (rounding.queue.len() as u64).min(WORKERS);
+      let wanted = (rounding.jobs.len() as u64).min(WORKERS);
       let more = wanted.saturating_sub(rounding.workers);
       rounding.workers += more;
-      (more, draw_ready(rounding))
+      (more, draw_made(rounding))
    });
    for worker in 0..workers {
       defer(DEFER_ROUND, worker);
@@ -211,29 +236,23 @@ fn start() {
    }
 }
 
-/// One worker: downloads queued photos until none are left, drawing each
-/// picture as soon as its photo is in.
-async fn download_queued() {
+/// One worker: does jobs until none are left.
+async fn work() {
    loop {
-      let next = ROUNDING.with_borrow_mut(|rounding| {
-         let url = rounding.queue.pop()?;
-         let size = rounding.sizes.get(&url).copied();
-         Some((url, size))
-      });
-      let Some((url, size)) = next else {
+      let Some(job) = ROUNDING.with_borrow_mut(|rounding| rounding.jobs.pop()) else {
          break;
       };
-      let photo = match photo_bytes(&url, size).await {
-         Ok(bytes) => Photo::Ready(Rc::new(bytes)),
-         Err(err) => {
-            write(Level::Debug, &format!("rounded {url}: {err}"));
-            Photo::Failed
+      match job {
+         Job::Download(url) => download_photo(url).await,
+         Job::Make(key) => {
+            make(&key);
+            // Sunbird stops a plugin that runs 5 s of CPU without every
+            // task waiting on it: a pause after each picture made (a big
+            // one is decoded and encoded again) keeps the run short.
+            sleep(1).await;
          },
-      };
-      let file = ROUNDING.with_borrow_mut(|rounding| {
-         rounding.photos.insert(url, photo);
-         draw_ready(rounding)
-      });
+      }
+      let file = ROUNDING.with_borrow_mut(draw_made);
       if file {
          defer(DEFER_ROUND, FILER);
       }
@@ -241,50 +260,120 @@ async fn download_queued() {
    ROUNDING.with_borrow_mut(|rounding| rounding.workers = rounding.workers.saturating_sub(1));
 }
 
-/// Draws every waiting picture whose photo is in as an icon in the warm-up
-/// row. Gives whether the filer should start: something was drawn and it
-/// isn't running.
-fn draw_ready(rounding: &mut Rounding) -> bool {
+/// Downloads the photo at `url`, then queues its waiting pictures to be made.
+async fn download_photo(url: String) {
+   let photo = match download(&url).await {
+      Ok(bytes) => Photo::Ready(Rc::new(bytes)),
+      Err(err) => {
+         write(Level::Debug, &format!("rounded {url}: {err}"));
+         Photo::Failed
+      },
+   };
+   ROUNDING.with_borrow_mut(|rounding| {
+      let failed = matches!(photo, Photo::Failed);
+      rounding.photos.insert(url.clone(), photo);
+      let waiting: Vec<String> = rounding
+         .rounds
+         .iter()
+         .filter(|(key, round)| {
+            matches!(round, Round::Waiting) && url_of(key) == Some(url.as_str())
+         })
+         .map(|(key, _)| key.clone())
+         .collect();
+      for key in waiting {
+         if failed {
+            rounding.rounds.insert(key, Round::Failed);
+         } else {
+            rounding.jobs.push(Job::Make(key));
+         }
+      }
+   });
+}
+
+/// Makes the picture at `key` from its downloaded photo.
+fn make(key: &str) {
+   let Some((width, height, url)) = parse_key(key) else {
+      return;
+   };
+   let bytes = ROUNDING.with_borrow(|rounding| {
+      match rounding.photos.get(url) {
+         Some(Photo::Ready(bytes)) => Some(Rc::clone(bytes)),
+         _ => None,
+      }
+   });
+   // Let go meanwhile: asked for again, it's downloaded again.
+   let Some(bytes) = bytes else {
+      ROUNDING.with_borrow_mut(|rounding| rounding.rounds.remove(key));
+      return;
+   };
+   let round = match rounded(&bytes, width, height, RADIUS_PX) {
+      Ok(strips) => {
+         Round::Made(
+            strips
+               .into_iter()
+               .map(|Strip { svg, width }| {
+                  Piece {
+                     path: filed_path(&svg),
+                     svg,
+                     width,
+                  }
+               })
+               .collect(),
+         )
+      },
+      Err(err) => {
+         write(Level::Debug, &format!("rounded {url}: {err}"));
+         Round::Failed
+      },
+   };
+   ROUNDING.with_borrow_mut(|rounding| rounding.rounds.insert(key.to_owned(), round));
+}
+
+/// Draws every made picture as icons in the warm-up row. Gives whether the
+/// filer should start: something was drawn and it isn't running.
+fn draw_made(rounding: &mut Rounding) -> bool {
    let Some(warm) = rounding.warm.take() else {
       return false;
    };
-   let waiting: Vec<String> = rounding
+   let made: Vec<String> = rounding
       .rounds
       .iter()
-      .filter(|(_, round)| matches!(round, Round::Waiting))
+      .filter(|(_, round)| matches!(round, Round::Made(_)))
       .map(|(key, _)| key.clone())
       .collect();
    let mut drew = false;
-   for key in waiting {
-      let Some((width, height, url)) = parse_key(&key) else {
+   for key in made {
+      let Some(Round::Made(pieces)) = rounding.rounds.remove(&key) else {
          continue;
       };
-      let svg = match rounding.photos.get(url) {
-         Some(Photo::Ready(bytes)) => build_svg(bytes, width, height),
-         Some(Photo::Failed) => Err("no photo".to_owned()),
-         _ => continue,
-      };
-      let round = match svg {
-         Ok(svg) => {
-            let path = filed_path(&svg);
-            if rounding.slots.len() >= MAX_SLOTS && !rounding.slots.contains(&path) {
-               Round::Failed
-            } else if let Ok(icon) = Node::create(STATIC, &Component::Icon(Icon::Svg(svg))) {
-               warm.insert(&icon, None);
-               rounding.drawn.push(icon);
-               rounding.slots.insert(path.clone());
-               drew = true;
-               Round::Filing(path)
-            } else {
-               continue;
-            }
-         },
-         Err(err) => {
-            write(Level::Debug, &format!("rounded {url}: {err}"));
-            Round::Failed
-         },
-      };
-      rounding.rounds.insert(key, round);
+      let new_slots = pieces
+         .iter()
+         .filter(|piece| !rounding.slots.contains(&piece.path))
+         .count();
+      if rounding.slots.len() + new_slots > MAX_SLOTS {
+         rounding.rounds.insert(key, Round::Failed);
+         continue;
+      }
+      let mut icons = Vec::with_capacity(pieces.len());
+      for piece in &pieces {
+         match Node::create(STATIC, &Component::Icon(Icon::Svg(piece.svg.clone()))) {
+            Ok(icon) => icons.push(icon),
+            Err(_) => break,
+         }
+      }
+      if icons.len() < pieces.len() {
+         rounding.rounds.insert(key, Round::Failed);
+         continue;
+      }
+      for icon in icons {
+         warm.insert(&icon, None);
+         rounding.drawn.push(icon);
+      }
+      for piece in &pieces {
+         rounding.slots.insert(piece.path.clone());
+      }
+      drew = true;
+      rounding.rounds.insert(key, Round::Filing(pieces));
    }
    rounding.warm = Some(warm);
    let start = drew && !rounding.filing;
@@ -292,6 +381,35 @@ fn draw_ready(rounding: &mut Rounding) -> bool {
       rounding.filing = true;
    }
    start
+}
+
+/// Waits for the drawn icons to be filed, then shows them all with one
+/// redraw and clears the warm-up row. Anything drawn during the wait goes in
+/// the next pass.
+async fn file_drawn() {
+   sleep(FILE_WAIT_MS).await;
+   let again = ROUNDING.with_borrow_mut(|rounding| {
+      for round in rounding.rounds.values_mut() {
+         if let Round::Filing(pieces) = round {
+            let strips = pieces
+               .iter()
+               .map(|piece| (piece.path.clone(), piece.width))
+               .collect();
+            *round = Round::Filed(strips);
+         }
+      }
+      if let Some(warm) = rounding.warm.as_ref() {
+         for icon in rounding.drawn.drain(..) {
+            warm.remove(&icon);
+         }
+      }
+      rounding.filing = false;
+      draw_made(rounding)
+   });
+   refresh_page();
+   if again {
+      defer(DEFER_ROUND, FILER);
+   }
 }
 
 /// Lets go of photos and pictures that have gone unused, so memory goes to
@@ -311,26 +429,28 @@ fn sweep(rounding: &mut Rounding, at: u64) {
    };
    let forgotten = idle(FORGET_IDLE_MS);
    let resting = idle(PHOTO_IDLE_MS);
-   let of = |key: &str, url: &str| parse_key(key).is_some_and(|(_, _, of)| of == url);
    for url in &forgotten {
       rounding.used.remove(url);
-      rounding.sizes.remove(url);
-      rounding.photos.remove(url);
-      // One being filed is kept: the filer still has it to show.
-      rounding
-         .rounds
-         .retain(|key, round| !of(key, url) || matches!(round, Round::Filing(_)));
+      // One being downloaded is kept: its worker still has it.
+      if !matches!(rounding.photos.get(url), Some(Photo::Loading)) {
+         rounding.photos.remove(url);
+      }
+      // So are pictures waiting on a job, or drawn for the filer.
+      rounding.rounds.retain(|key, round| {
+         url_of(key) != Some(url.as_str()) || matches!(round, Round::Waiting | Round::Filing(_))
+      });
    }
    for url in resting {
       let waiting = rounding
          .rounds
          .iter()
-         .any(|(key, round)| matches!(round, Round::Waiting) && of(key, &url));
+         .any(|(key, round)| matches!(round, Round::Waiting) && url_of(key) == Some(url.as_str()));
       if !waiting && matches!(rounding.photos.get(&url), Some(Photo::Ready(_))) {
          rounding.photos.remove(&url);
       }
    }
 }
+
 /// `<w>x<h>:<url>` split up.
 fn parse_key(key: &str) -> Option<(u32, u32, &str)> {
    let (size, url) = key.split_once(':')?;
@@ -338,70 +458,9 @@ fn parse_key(key: &str) -> Option<(u32, u32, &str)> {
    Some((width.parse().ok()?, height.parse().ok()?, url))
 }
 
-/// Waits for the drawn icons to be filed, then shows them all with one
-/// redraw and clears the warm-up row. Anything drawn during the wait goes in
-/// the next pass.
-async fn file_drawn() {
-   sleep(FILE_WAIT_MS).await;
-   let again = ROUNDING.with_borrow_mut(|rounding| {
-      for round in rounding.rounds.values_mut() {
-         if let Round::Filing(path) = round {
-            *round = Round::Filed(std::mem::take(path));
-         }
-      }
-      if let Some(warm) = rounding.warm.as_ref() {
-         for icon in rounding.drawn.drain(..) {
-            warm.remove(&icon);
-         }
-      }
-      rounding.filing = false;
-      draw_ready(rounding)
-   });
-   refresh_page();
-   if again {
-      defer(DEFER_ROUND, FILER);
-   }
-}
-
-/// The photo at `url`, or a smaller copy at `size` when it's too big to fit.
-async fn photo_bytes(url: &str, size: Option<(u32, u32)>) -> Result<Vec<u8>, String> {
-   let bytes = download(url).await?;
-   if bytes.len() <= MAX_PHOTO_BYTES {
-      return Ok(bytes);
-   }
-   let (width, height) = size.ok_or("too big, and no size to shrink it to")?;
-   let small = smaller(url, width, height)
-      .await
-      .ok_or_else(|| format!("{} bytes, too big, and no smaller copy", bytes.len()))?;
-   let bytes = download(&small).await?;
-   if bytes.len() > MAX_PHOTO_BYTES {
-      return Err(format!("{} bytes even made smaller", bytes.len()));
-   }
-   Ok(bytes)
-}
-/// The address of a smaller copy of `url` at `width` x `height`: the XBOX
-/// Store resizes its own pictures; anything else goes through Discord's media
-/// proxy, once Discord has taken it as an external asset of the game shown.
-async fn smaller(url: &str, width: u32, height: u32) -> Option<String> {
-   if url.contains("store-images.s-microsoft.com") {
-      let base = url.split('?').next()?;
-      return Some(format!("{base}?w={width}&h={height}&q=70&mode=crop"));
-   }
-   let app = with(|state| {
-      state
-         .page
-         .as_ref()
-         .and_then(|page| page.viewing.as_ref())
-         .map(|(_, game)| game.id.clone())
-         .or_else(|| state.config.active_id().map(str::to_owned))
-   })
-   .flatten()?;
-   let key = external_asset(&app, url).await?;
-   let path = key.strip_prefix("mp:")?;
-   let joiner = if path.contains('?') { '&' } else { '?' };
-   Some(format!(
-      "{MEDIA_PROXY}{path}{joiner}width={width}&height={height}&format=jpeg"
-   ))
+/// The address in a `<w>x<h>:<url>` key.
+fn url_of(key: &str) -> Option<&str> {
+   parse_key(key).map(|(_, _, url)| url)
 }
 
 /// The bytes at `url`.
@@ -417,64 +476,10 @@ async fn download(url: &str) -> Result<Vec<u8>, String> {
    if response.status >= 400 {
       return Err(format!("HTTP {}", response.status));
    }
+   if response.body.len() > MAX_DOWNLOAD_BYTES {
+      return Err(format!("{} bytes, too big to decode", response.body.len()));
+   }
    Ok(response.body)
-}
-
-/// `bytes` (a photo) in an SVG of `width` x `height`, its corners rounded like
-/// the menu's frames.
-fn build_svg(bytes: &[u8], width: u32, height: u32) -> Result<String, String> {
-   let mime = image_type(bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
-   let radius = RADIUS_PX.min(width.min(height) / 2);
-   // Drawn at twice the size, so it stays sharp on a high-density screen.
-   let svg = format!(
-      concat!(
-         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" "#,
-         r#"width="{w2}" height="{h2}" viewBox="0 0 {w} {h}">"#,
-         r#"<clipPath id="r"><rect width="{w}" height="{h}" rx="{r}" ry="{r}"/></clipPath>"#,
-         r#"<image width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" "#,
-         // The photo once only: `xlink:href`, which every SVG reader takes.
-         r#"clip-path="url(#r)" xlink:href="data:{mime};base64,{data}"/></svg>"#
-      ),
-      w = width,
-      h = height,
-      w2 = width * 2,
-      h2 = height * 2,
-      r = radius,
-      mime = mime,
-      data = to_base64(bytes),
-   );
-   if svg.len() > MAX_SVG_BYTES {
-      return Err(format!(
-         "{} bytes of SVG, over Sunbird's icon limit",
-         svg.len()
-      ));
-   }
-   Ok(svg)
-}
-
-/// The image type `bytes` start like.
-fn image_type(bytes: &[u8]) -> Option<&'static str> {
-   match bytes {
-      [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-      [0xFF, 0xD8, ..] => Some("image/jpeg"),
-      [b'G', b'I', b'F', ..] => Some("image/gif"),
-      [
-         b'R',
-         b'I',
-         b'F',
-         b'F',
-         _,
-         _,
-         _,
-         _,
-         b'W',
-         b'E',
-         b'B',
-         b'P',
-         ..,
-      ] => Some("image/webp"),
-      _ => None,
-   }
 }
 
 /// Where Sunbird files `svg` (its `icons::register`): FNV-1a of the source.

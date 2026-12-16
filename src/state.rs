@@ -321,6 +321,8 @@ pub struct State {
    pub played:            Vec<Game>,
    /// Steam's listing with portrait art, by Steam app ID (`None`: none).
    pub portraits:         BTreeMap<String, Option<Listing>>,
+   /// Steam's 460x215 store header by app ID, for the recents as a list.
+   pub steam_banners:     BTreeMap<String, String>,
    /// Discord's copies of Steam's posters at the Xbox posters' size, by the
    /// Steam poster's address ([`SMALL_POSTERS_KEY`]).
    pub small_posters:     BTreeMap<String, String>,
@@ -502,6 +504,52 @@ impl State {
          .get(self.config.active_id()?)?
          .as_ref()
          .filter(|art| art.asset.is_some())
+   }
+
+   /// The Xbox Store's wide hero art for `game`, from its best-matching
+   /// product.
+   fn xbox_banner(&self, game: &Game) -> Option<String> {
+      let listings = game
+         .xbox
+         .iter()
+         .filter_map(|id| self.xbox.get(id)?.as_ref())
+         .map(|item| {
+            Listing {
+               title: item.title.clone(),
+               game:  item.game,
+               art:   item.banner.clone(),
+            }
+         })
+         .collect::<Vec<_>>();
+      best_listing(&game.name, listings.iter()).map(|listing| listing.art.clone())
+   }
+
+   /// Steam's store header for `game`, from the app its poster came from.
+   fn steam_banner(&self, game: &Game) -> Option<String> {
+      let listings = game
+         .steam
+         .iter()
+         .filter_map(|id| Some((id, self.portraits.get(id)?.as_ref()?)))
+         .collect::<Vec<_>>();
+      let picked = best_listing(&game.name, listings.iter().map(|(_, listing)| *listing))?;
+      let (id, _) = listings
+         .iter()
+         .find(|(_, listing)| std::ptr::eq(*listing, picked))?;
+      self.steam_banners.get(*id).cloned()
+   }
+
+   /// The art for `game` in the recents as a list, and whether it's a wide
+   /// banner: with posters on, the Xbox Store's hero art, else Steam's store
+   /// header, else the placeholder (an empty address); else Discord's icon.
+   pub fn list_art(&self, game: &Game) -> Option<(String, bool)> {
+      if self.posters {
+         let banner = self
+            .xbox_banner(game)
+            .filter(|url| !url.is_empty())
+            .or_else(|| self.steam_banner(game));
+         return Some((banner.unwrap_or_default(), true));
+      }
+      game.icon_url().map(|url| (url, false))
    }
 
    /// The Xbox Store art for `game` from its best-matching product: the

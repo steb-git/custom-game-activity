@@ -10,6 +10,7 @@
 
 // Pure helpers: they need nothing from the host, so `cargo test` builds and
 // tests them on the host.
+mod fit;
 mod game;
 mod layout;
 mod platform;
@@ -222,6 +223,7 @@ impl Plugin for CustomGameActivity {
          recent,
          played: load_games(PLAYED_KEY),
          portraits: BTreeMap::new(),
+         steam_banners: BTreeMap::new(),
          small_posters: load_small_posters(),
          shrinking: false,
          shrink_failed_at: 0,

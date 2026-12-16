@@ -436,9 +436,34 @@ pub fn square_picture(url: String, width: u32, height: u32) -> Result<Node, Stri
 }
 
 pub fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
-   // EXPERIMENT: the rounded copy once it's filed.
-   let url = crate::rounded::source(&url, width, height);
-   node(STATIC, &Component::Image(Image { url, width, height }))
+   // EXPERIMENT: the rounded copy once it's filed, in strips side by side
+   // for a big photo.
+   match crate::rounded::source(&url, width, height) {
+      crate::rounded::Shown::Url(url) => {
+         node(STATIC, &Component::Image(Image { url, width, height }))
+      },
+      crate::rounded::Shown::Strips(strips) if strips.len() == 1 => {
+         let (url, _) = strips.into_iter().next().unwrap_or_default();
+         node(STATIC, &Component::Image(Image { url, width, height }))
+      },
+      crate::rounded::Shown::Strips(strips) => {
+         let line = row(Space::None)?;
+         for (url, strip_w) in strips {
+            line.insert(
+               &node(
+                  STATIC,
+                  &Component::Image(Image {
+                     url,
+                     width: strip_w,
+                     height,
+                  }),
+               )?,
+               None,
+            );
+         }
+         Ok(line)
+      },
+   }
 }
 
 /// A section: an uppercase label over its rows, like Discord's settings.

@@ -10,6 +10,11 @@ crate-type = [ "cdylib" ]
 [dependencies]
 # Needs a Sunbird with the `gateway-send` interface: stable v0.8.2 or newer.
 sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", tag = "v0.8.2" }
+# EXPERIMENT: decoding and re-encoding photos that are too big to round as-is.
+zune-jpeg    = { version = "0.4", default-features = false, features = [ "std" ] }
+png          = "0.17"
+image-webp   = "0.2"
+jpeg-encoder = { version = "0.6", default-features = false, features = [ "std" ] }
 
 [profile.release]
 codegen-units = 1

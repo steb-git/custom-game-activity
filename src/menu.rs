@@ -60,6 +60,8 @@ use crate::{
       HEADING_LINE,
       LABEL_LINE,
       LINKS_PANE,
+      LIST_BANNER_H,
+      LIST_BANNER_W,
       LIVE_PANE,
       LIVE_X,
       PANE_PAD,
@@ -963,10 +965,18 @@ pub fn refresh_page() {
          .iter()
          .map(|game| state.known(game))
          .collect::<Vec<_>>();
+      // A grid shows posters; a list, banners.
       let posters = |games: &[Game]| {
          games
             .iter()
-            .map(|game| (game.clone(), state.poster(game)))
+            .map(|game| {
+               let art = if state.grid {
+                  state.poster(game)
+               } else {
+                  state.list_art(game)
+               };
+               (game.clone(), art)
+            })
             .collect::<Vec<_>>()
       };
       let (recent, played) = (posters(&recent), posters(&played));
@@ -1329,22 +1339,28 @@ fn shelf(
       block.insert(&grid_of(&tiles, tallest + TILE_TEXT_H)?, None);
    } else {
       let list = column(Space::Sm)?;
+      let any_banner = games.iter().any(|(_, art)| matches!(art, Some((_, true))));
       for (at, (game, poster)) in (0u32..).zip(games) {
          let line = row(Space::Md)?;
-         if let Some((url, portrait)) = poster {
-            let height = if *portrait {
-               PREDICTION_ART * 3 / 2
+         if let Some((url, banner)) = poster {
+            // Every list's art as wide as a banner (or, with Art on Square,
+            // the placeholder's two icons), so the names line up.
+            let width = if any_banner {
+               LIST_BANNER_W
             } else {
-               PREDICTION_ART
+               LIST_ART_W
             };
-            // Every list's art as wide as the placeholder's two icons, so
-            // the names line up.
             let cell = aligned_column(Space::None, Align::Center)?;
-            cell.insert(&spacer(LIST_ART_W, 0)?, None);
+            cell.insert(&spacer(width, 0)?, None);
             if url.is_empty() {
-               cell.insert(&crate::ui::placeholder(2, 3)?, None);
+               cell.insert(
+                  &crate::ui::placeholder(LIST_BANNER_W / ICON_PX, LIST_BANNER_H / ICON_PX)?,
+                  None,
+               );
+            } else if *banner {
+               cell.insert(&picture(url.clone(), LIST_BANNER_W, LIST_BANNER_H)?, None);
             } else {
-               cell.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
+               cell.insert(&picture(url.clone(), PREDICTION_ART, PREDICTION_ART)?, None);
             }
             line.insert(&cell, None);
          }

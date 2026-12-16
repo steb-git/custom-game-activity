@@ -1,0 +1,381 @@
+//! EXPERIMENT (local only): photos made into rounded SVGs Sunbird will file.
+//!
+//! Sunbird files no icon SVG over 64 KiB. A photo small enough goes in as it
+//! is; a bigger one is decoded, cropped to the shape it's shown at, scaled to
+//! exactly its size on screen and encoded again as a JPEG, cut into strips
+//! side by side when one SVG can't hold it all. The outer strips carry the
+//! rounded corners, so the strips together look like one rounded photo.
+
+use std::io::Cursor;
+
+use jpeg_encoder::{
+   ColorType,
+   Encoder,
+};
+use zune_jpeg::{
+   JpegDecoder,
+   zune_core::{
+      colorspace::ColorSpace,
+      options::DecoderOptions,
+   },
+};
+
+use crate::proto::to_base64;
+
+/// Sunbird files no icon SVG over this (`icons::register`).
+pub const MAX_SVG_BYTES: usize = 64 * 1024;
+/// What an SVG needs past its photo's base64: the tags, the clip path.
+const SVG_OVERHEAD: usize = 1024;
+/// The most JPEG bytes one SVG holds: base64 makes 4 bytes of every 3.
+const MAX_JPEG_BYTES: usize = (MAX_SVG_BYTES - SVG_OVERHEAD) / 4 * 3;
+/// How many strips a photo may be cut into: each takes one of Sunbird's
+/// icon slots, so past this the quality goes down instead.
+const MAX_STRIPS: u32 = 4;
+/// The JPEG qualities tried, best first.
+const QUALITIES: [u8; 4] = [88, 80, 70, 60];
+/// What a picture with see-through parts is laid on before it's a JPEG:
+/// Discord's dark page.
+const BACKDROP: [u8; 3] = [0x2B, 0x2D, 0x31];
+
+/// One rounded SVG and how wide it's drawn: a photo is one or more side by
+/// side, each `height` tall.
+pub struct Strip {
+   pub svg:   String,
+   pub width: u32,
+}
+
+/// The photo in `bytes` as rounded SVGs of `width` x `height` together, its
+/// corners `radius` round.
+pub fn rounded(bytes: &[u8], width: u32, height: u32, radius: u32) -> Result<Vec<Strip>, String> {
+   let mime = image_type(bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
+   // Small enough as it is: the SVG crops and scales it.
+   if bytes.len() <= MAX_JPEG_BYTES {
+      let svg = svg(
+         mime,
+         bytes,
+         width,
+         height,
+         &clip(width, height, radius, true, true),
+         true,
+      );
+      if svg.len() <= MAX_SVG_BYTES {
+         return Ok(vec![Strip { svg, width }]);
+      }
+   }
+   let (pixels, from_w, from_h) = decode(bytes, mime)?;
+   let fitted = fill(&pixels, from_w, from_h, width, height);
+   for quality in QUALITIES {
+      for strips in 1..=MAX_STRIPS {
+         if let Some(made) = cut(&fitted, width, height, radius, strips, quality)? {
+            return Ok(made);
+         }
+      }
+   }
+   Err(format!("{width}x{height} doesn't fit {MAX_STRIPS} SVGs"))
+}
+
+/// `pixels` (RGB, `width` x `height`) cut into `strips` strips, each a
+/// rounded SVG, or `None` when one of them is too big.
+fn cut(
+   pixels: &[u8],
+   width: u32,
+   height: u32,
+   radius: u32,
+   strips: u32,
+   quality: u8,
+) -> Result<Option<Vec<Strip>>, String> {
+   let mut made = Vec::new();
+   let mut left = 0;
+   for at in 0..strips {
+      // Even widths; the last takes what's left.
+      let right = if at + 1 == strips {
+         width
+      } else {
+         width * (at + 1) / strips
+      };
+      let strip_w = right - left;
+      if strip_w == 0 {
+         return Ok(None);
+      }
+      let mut part = Vec::with_capacity((strip_w * height * 3) as usize);
+      for y in 0..height {
+         let row = ((y * width + left) * 3) as usize;
+         part.extend_from_slice(&pixels[row..row + (strip_w * 3) as usize]);
+      }
+      let jpeg = encode(&part, strip_w, height, quality)?;
+      if jpeg.len() > MAX_JPEG_BYTES {
+         return Ok(None);
+      }
+      let shape = clip(strip_w, height, radius, at == 0, at + 1 == strips);
+      let svg = svg("image/jpeg", &jpeg, strip_w, height, &shape, false);
+      if svg.len() > MAX_SVG_BYTES {
+         return Ok(None);
+      }
+      made.push(Strip {
+         svg,
+         width: strip_w,
+      });
+      left = right;
+   }
+   Ok(Some(made))
+}
+
+/// An SVG of `width` x `height` showing `bytes` (a `mime` picture) through
+/// the clip path `shape`. `crop`: the picture isn't that shape yet, so it's
+/// scaled to cover it and cut down the middle.
+fn svg(mime: &str, bytes: &[u8], width: u32, height: u32, shape: &str, crop: bool) -> String {
+   let aspect = if crop { "xMidYMid slice" } else { "none" };
+   format!(
+      concat!(
+         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" "#,
+         r#"width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
+         r#"<clipPath id="r"><path d="{shape}"/></clipPath>"#,
+         r#"<image width="{w}" height="{h}" preserveAspectRatio="{aspect}" "#,
+         r#"clip-path="url(#r)" xlink:href="data:{mime};base64,{data}"/></svg>"#
+      ),
+      w = width,
+      h = height,
+      shape = shape,
+      aspect = aspect,
+      mime = mime,
+      data = to_base64(bytes),
+   )
+}
+
+/// A `width` x `height` rectangle's outline, its left corners `radius` round
+/// when `left`, its right ones when `right`.
+fn clip(width: u32, height: u32, radius: u32, left: bool, right: bool) -> String {
+   let radius = radius.min(width / 2).min(height / 2);
+   let l = if left { radius } else { 0 };
+   let r = if right { radius } else { 0 };
+   let (w, h) = (width, height);
+   format!(
+      "M{l} 0H{}A{r} {r} 0 0 1 {w} {r}V{}A{r} {r} 0 0 1 {} {h}H{l}A{l} {l} 0 0 1 0 {}V{l}A{l} {l} \
+       0 0 1 {l} 0Z",
+      w - r,
+      h - r,
+      w - r,
+      h - l,
+   )
+}
+
+/// The image type `bytes` start like.
+pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
+   match bytes {
+      [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+      [0xFF, 0xD8, ..] => Some("image/jpeg"),
+      [b'G', b'I', b'F', ..] => Some("image/gif"),
+      [
+         b'R',
+         b'I',
+         b'F',
+         b'F',
+         _,
+         _,
+         _,
+         _,
+         b'W',
+         b'E',
+         b'B',
+         b'P',
+         ..,
+      ] => Some("image/webp"),
+      _ => None,
+   }
+}
+
+/// `bytes` (a `mime` picture) as RGB pixels, and their width and height.
+fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, u32, u32), String> {
+   match mime {
+      "image/jpeg" => {
+         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+         let mut decoder = JpegDecoder::new_with_options(bytes, options);
+         let pixels = decoder.decode().map_err(|err| format!("JPEG: {err:?}"))?;
+         let info = decoder.info().ok_or("JPEG: no size")?;
+         Ok((pixels, u32::from(info.width), u32::from(info.height)))
+      },
+      "image/png" => {
+         let mut decoder = png::Decoder::new(Cursor::new(bytes));
+         decoder.set_transformations(png::Transformations::normalize_to_color8());
+         let mut reader = decoder.read_info().map_err(|err| format!("PNG: {err}"))?;
+         let mut pixels = vec![0; reader.output_buffer_size()];
+         let frame = reader
+            .next_frame(&mut pixels)
+            .map_err(|err| format!("PNG: {err}"))?;
+         pixels.truncate(frame.buffer_size());
+         let channels = match frame.color_type {
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            png::ColorType::Indexed => return Err("PNG: palette left".to_owned()),
+         };
+         Ok((to_rgb(&pixels, channels), frame.width, frame.height))
+      },
+      "image/webp" => {
+         let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_err(|err| format!("WebP: {err}"))?;
+         let (width, height) = decoder.dimensions();
+         let size = decoder.output_buffer_size().ok_or("WebP: too big")?;
+         let mut pixels = vec![0; size];
+         decoder
+            .read_image(&mut pixels)
+            .map_err(|err| format!("WebP: {err}"))?;
+         let channels = if decoder.has_alpha() { 4 } else { 3 };
+         Ok((to_rgb(&pixels, channels), width, height))
+      },
+      _ => Err(format!("{mime} can't be made smaller")),
+   }
+}
+
+/// Pixels of `channels` (grey, grey + alpha, RGB or RGBA) as RGB, see-through
+/// parts laid on [`BACKDROP`].
+fn to_rgb(pixels: &[u8], channels: usize) -> Vec<u8> {
+   if channels == 3 {
+      return pixels.to_vec();
+   }
+   let mut rgb = Vec::with_capacity(pixels.len() / channels * 3);
+   for pixel in pixels.chunks_exact(channels) {
+      let (colour, alpha) = match channels {
+         1 => ([pixel[0]; 3], 255),
+         2 => ([pixel[0]; 3], pixel[1]),
+         _ => ([pixel[0], pixel[1], pixel[2]], pixel[3]),
+      };
+      for (value, under) in colour.iter().zip(BACKDROP) {
+         let mixed = (u32::from(*value) * u32::from(alpha)
+            + u32::from(under) * (255 - u32::from(alpha))
+            + 127)
+            / 255;
+         rgb.push(u8::try_from(mixed).unwrap_or(u8::MAX));
+      }
+   }
+   rgb
+}
+
+/// `pixels` (RGB, `from_w` x `from_h`) scaled to cover `width` x `height`
+/// and cut down the middle to it: each pixel the average of the ones it
+/// covers.
+fn fill(pixels: &[u8], from_w: u32, from_h: u32, width: u32, height: u32) -> Vec<u8> {
+   let (from_w, from_h) = (u64::from(from_w.max(1)), u64::from(from_h.max(1)));
+   let (to_w, to_h) = (u64::from(width.max(1)), u64::from(height.max(1)));
+   // The part of the source that's kept, the photo's middle, in the
+   // target's shape.
+   let (crop_w, crop_h) = if from_w * to_h > from_h * to_w {
+      (from_h * to_w / to_h, from_h)
+   } else {
+      (from_w, from_w * to_h / to_w)
+   };
+   let (crop_w, crop_h) = (crop_w.max(1), crop_h.max(1));
+   let (crop_x, crop_y) = ((from_w - crop_w) / 2, (from_h - crop_h) / 2);
+   let mut out = Vec::with_capacity((to_w * to_h * 3) as usize);
+   for y in 0..to_h {
+      let top = crop_y + y * crop_h / to_h;
+      let bottom = (crop_y + (y + 1) * crop_h / to_h).max(top + 1).min(from_h);
+      for x in 0..to_w {
+         let left = crop_x + x * crop_w / to_w;
+         let right = (crop_x + (x + 1) * crop_w / to_w).max(left + 1).min(from_w);
+         let mut sum = [0u64; 3];
+         for sy in top..bottom {
+            let row = (sy * from_w) as usize * 3;
+            for sx in left..right {
+               let at = row + sx as usize * 3;
+               for (total, value) in sum.iter_mut().zip(&pixels[at..at + 3]) {
+                  *total += u64::from(*value);
+               }
+            }
+         }
+         let count = (bottom - top) * (right - left);
+         for total in sum {
+            out.push(u8::try_from((total + count / 2) / count).unwrap_or(u8::MAX));
+         }
+      }
+   }
+   out
+}
+
+/// `pixels` (RGB) as a JPEG of `quality`.
+fn encode(pixels: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>, String> {
+   let mut jpeg = Vec::new();
+   let (w, h) = (
+      u16::try_from(width).map_err(|_| "too wide")?,
+      u16::try_from(height).map_err(|_| "too tall")?,
+   );
+   Encoder::new(&mut jpeg, quality)
+      .encode(pixels, w, h, ColorType::Rgb)
+      .map_err(|err| format!("JPEG out: {err}"))?;
+   Ok(jpeg)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   /// A noisy RGB picture, hard to compress, like a busy photo.
+   fn noise(width: u32, height: u32) -> Vec<u8> {
+      let mut seed = 0x2545_F491_u32;
+      (0..width * height * 3)
+         .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            u8::try_from(seed & 0xFF).unwrap_or(0)
+         })
+         .collect()
+   }
+
+   #[test]
+   fn a_big_photo_is_cut_into_strips_that_each_fit() {
+      // Steam's hero art is 3840x1240; a quarter of that keeps the test quick.
+      let photo = encode(&noise(960, 310), 960, 310, 95).unwrap();
+      assert!(photo.len() > MAX_JPEG_BYTES);
+      let strips = rounded(&photo, 910, 294, 10).unwrap();
+      assert!(!strips.is_empty() && strips.len() <= MAX_STRIPS as usize);
+      assert_eq!(strips.iter().map(|strip| strip.width).sum::<u32>(), 910);
+      for strip in &strips {
+         assert!(strip.svg.len() <= MAX_SVG_BYTES, "{}", strip.svg.len());
+         assert!(strip.svg.contains("data:image/jpeg;base64,"));
+      }
+   }
+
+   #[test]
+   fn a_small_photo_goes_in_as_it_is() {
+      let photo = encode(&noise(40, 60), 40, 60, 80).unwrap();
+      let strips = rounded(&photo, 120, 180, 10).unwrap();
+      assert_eq!(strips.len(), 1);
+      assert!(strips[0].svg.contains("xMidYMid slice"));
+      assert!(strips[0].svg.contains(&to_base64(&photo)));
+   }
+
+   #[test]
+   fn only_the_outer_corners_are_round() {
+      assert_eq!(
+         clip(100, 50, 10, true, false),
+         "M10 0H100A0 0 0 0 1 100 0V50A0 0 0 0 1 100 50H10A10 10 0 0 1 0 40V10A10 10 0 0 1 10 0Z"
+      );
+      // A radius past half the short side is cut to it.
+      assert!(clip(12, 12, 10, true, true).starts_with("M6 0H6A6 6"));
+   }
+
+   #[test]
+   fn filling_crops_the_middle() {
+      // Left half black, right half white, 4x2 into a 1x1 square: the
+      // square's middle (columns 1-2) averages grey.
+      let mut pixels = Vec::new();
+      for _ in 0..2 {
+         pixels.extend_from_slice(&[0; 6]);
+         pixels.extend_from_slice(&[255; 6]);
+      }
+      assert_eq!(fill(&pixels, 4, 2, 1, 1), vec![128, 128, 128]);
+      // 2x1 into 2x1 keeps every pixel.
+      assert_eq!(fill(&[1, 2, 3, 4, 5, 6], 2, 1, 2, 1), vec![
+         1, 2, 3, 4, 5, 6
+      ]);
+   }
+
+   #[test]
+   fn see_through_parts_lie_on_the_backdrop() {
+      assert_eq!(to_rgb(&[10, 20, 30, 0], 4), BACKDROP.to_vec());
+      assert_eq!(to_rgb(&[10, 20, 30, 255], 4), vec![10, 20, 30]);
+      assert_eq!(to_rgb(&[7], 1), vec![7, 7, 7]);
+   }
+}

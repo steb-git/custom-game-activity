@@ -1027,12 +1027,26 @@ async fn fetch_portraits_for(games: &[Game]) {
       .and_then(|r| r.get("store_items"))
       .map_or_default(|i| i.items());
    let mut found = BTreeMap::new();
+   let mut banners = BTreeMap::new();
    for item in items {
       let Some(assets) = item.get("assets") else {
          continue;
       };
       let format = field(&assets, "asset_url_format");
       let capsule = field(&assets, "library_capsule");
+      // The store page's 460x215 header, for the recents as a list.
+      let header = field(&assets, "header");
+      if format.contains("${FILENAME}")
+         && !header.is_empty()
+         && ![&format, &header]
+            .iter()
+            .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'))
+      {
+         banners.insert(
+            field(&item, "appid"),
+            format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &header)),
+         );
+      }
       // A path under Steam's asset host, like "steam/apps/730/${FILENAME}?t=…"
       // (the query is Steam's own cache key).
       let usable = format.contains("${FILENAME}")
@@ -1054,6 +1068,7 @@ async fn fetch_portraits_for(games: &[Game]) {
          let listing = found.remove(&id);
          state.portraits.insert(id, listing);
       }
+      state.steam_banners.append(&mut banners);
    });
 }
 
@@ -1110,6 +1125,8 @@ async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
                // Twice the recents' 80x120 tile, for sharp HiDPI screens;
                // quality 80 keeps it about a quarter of the 300x450 size.
                poster:  image("Poster", "w=160&h=240&q=80"),
+               // 16:9, a little over the list's banner, which crops it.
+               banner:  image("SuperHeroArt", "w=400&h=225&q=80"),
             },
          );
       }
