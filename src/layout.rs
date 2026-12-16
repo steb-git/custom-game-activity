@@ -101,8 +101,9 @@ pub fn result_name(name: &str) -> String {
 /// divider's piece, which the line runs through the middle of: 26px too.
 pub const LIVE_X: u32 = 26;
 pub const STATUS_X: u32 = 16;
-/// How tall the top frame's sides are, in pieces.
-pub const TOP_FRAME_TALL: u32 = 7;
+/// How tall the top frame's sides are, in pieces: Status Details' seven
+/// 20px rows and a little room.
+pub const TOP_FRAME_TALL: u32 = 8;
 
 /// How wide the status labels' column is (icon, gap, "Status Priority").
 pub const STATUS_LABEL_W: u32 = 132;

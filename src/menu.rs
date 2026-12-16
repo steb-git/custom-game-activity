@@ -280,6 +280,7 @@ pub enum Detail {
    Title,
    Art,
    Priority,
+   Timer,
 }
 
 /// One row of Status Details: icon, label, value and the value's colour, if
@@ -373,6 +374,18 @@ pub fn status_lines(state: &State) -> Vec<StatusLine> {
             "Real games first"
          } else {
             "Custom game first"
+         }
+         .to_owned(),
+      ),
+      // The "Keep the timer running" switch.
+      StatusLine::new(
+         Detail::Timer,
+         icon(CLOCK),
+         "Timer",
+         if config.keep_timer {
+            "Keeps running"
+         } else {
+            "Restarts on change"
          }
          .to_owned(),
       ),
