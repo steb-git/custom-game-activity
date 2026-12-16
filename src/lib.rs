@@ -158,6 +158,8 @@ const DEFER_ACCOUNT: u32 = 4;
 const DEFER_SHRINK: u32 = 5;
 /// Counting how long the custom game shows, for its stats.
 const DEFER_STATS: u32 = 6;
+/// The recents' "cleared" countdown (`id` = the menu's generation).
+pub const DEFER_CLEARED: u32 = 7;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -220,6 +222,7 @@ impl Plugin for CustomGameActivity {
          recent,
          played: load_games(PLAYED_KEY),
          portraits: BTreeMap::new(),
+         steam_banners: BTreeMap::new(),
          small_posters: load_small_posters(),
          shrinking: false,
          shrink_failed_at: 0,
@@ -279,6 +282,7 @@ impl Plugin for CustomGameActivity {
          DEFER_ACCOUNT => keep_account_button().await,
          DEFER_SHRINK => shrink_posters().await,
          DEFER_STATS => keep_counting().await,
+         DEFER_CLEARED => actions::count_down_cleared(id).await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }

@@ -138,6 +138,8 @@ pub struct XboxItem {
    pub box_art: String,
    /// Tall 2:3 poster (the recents); empty if none.
    pub poster:  String,
+   /// Wide hero art (the recents as a list); empty if none.
+   pub banner:  String,
 }
 
 /// Words in a listing's title (past the game's name) that mark it as an

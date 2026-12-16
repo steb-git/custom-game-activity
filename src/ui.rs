@@ -178,6 +178,16 @@ fn frame_edge(left: Piece, across: u32, right: Piece, paint: Paint) -> Result<No
    Ok(line)
 }
 
+/// A gapless horizontal line about `width` pixels long: the same pieces, so
+/// the same grey, as the vertical ones.
+pub fn hrule(width: u32, paint: Paint) -> Result<Node, String> {
+   let rule = row(Space::None)?;
+   for _ in 0..(width / PIECE_PX).max(2) {
+      rule.insert(&frame_piece(Piece::Across, paint)?, None);
+   }
+   Ok(rule)
+}
+
 /// A gapless vertical line about `height` pixels tall.
 pub fn rule(height: u32, paint: Paint) -> Result<Node, String> {
    rule_of(Piece::Down, height, paint)
@@ -314,10 +324,14 @@ pub fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
 
 /// Puts `fresh` in `parent` in place of the child kept in `slot`.
 pub fn swap_child(parent: &Node, slot: &mut Option<Node>, fresh: Node) {
+   // In before the old one goes out, in its place: the page never gets
+   // shorter in between, which would jump a page scrolled down.
    if let Some(old) = slot.take() {
+      parent.insert(&fresh, Some(&old));
       parent.remove(&old);
+   } else {
+      parent.insert(&fresh, None);
    }
-   parent.insert(&fresh, None);
    *slot = Some(fresh);
 }
 
