@@ -625,6 +625,8 @@ pub async fn handle(tag: u32, event: Event) {
          // Dropped outside `with`, like in `show_page`.
          let page = with(|state| state.page.take()).flatten();
          drop(page);
+         // EXPERIMENT: nothing drawn in a closed menu gets filed.
+         crate::rounded::set_warm(None);
          false
       },
       // Opening the menu applies box art it finds by itself.

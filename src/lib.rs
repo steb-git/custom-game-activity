@@ -282,7 +282,7 @@ impl Plugin for CustomGameActivity {
          DEFER_ACCOUNT => keep_account_button().await,
          DEFER_SHRINK => shrink_posters().await,
          DEFER_STATS => keep_counting().await,
-         DEFER_ROUND => rounded::run().await,
+         DEFER_ROUND => rounded::run(id).await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }
