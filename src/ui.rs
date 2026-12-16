@@ -178,6 +178,16 @@ fn frame_edge(left: Piece, across: u32, right: Piece, paint: Paint) -> Result<No
    Ok(line)
 }
 
+/// A gapless horizontal line about `width` pixels long: the same pieces, so
+/// the same grey, as the vertical ones.
+pub fn hrule(width: u32, paint: Paint) -> Result<Node, String> {
+   let rule = row(Space::None)?;
+   for _ in 0..(width / PIECE_PX).max(2) {
+      rule.insert(&frame_piece(Piece::Across, paint)?, None);
+   }
+   Ok(rule)
+}
+
 /// A gapless vertical line about `height` pixels tall.
 pub fn rule(height: u32, paint: Paint) -> Result<Node, String> {
    rule_of(Piece::Down, height, paint)
@@ -314,10 +324,14 @@ pub fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
 
 /// Puts `fresh` in `parent` in place of the child kept in `slot`.
 pub fn swap_child(parent: &Node, slot: &mut Option<Node>, fresh: Node) {
+   // In before the old one goes out, in its place: the page never gets
+   // shorter in between, which would jump a page scrolled down.
    if let Some(old) = slot.take() {
+      parent.insert(&fresh, Some(&old));
       parent.remove(&old);
+   } else {
+      parent.insert(&fresh, None);
    }
-   parent.insert(&fresh, None);
    *slot = Some(fresh);
 }
 
@@ -429,8 +443,52 @@ fn toggle(tag: u32, label: &str, on: bool) -> Result<Node, String> {
    )
 }
 
-pub fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+/// A picture kept as it is, never rounded: for art with its own shape, like
+/// a game's icon or its logo.
+pub fn square_picture(url: String, width: u32, height: u32) -> Result<Node, String> {
    node(STATIC, &Component::Image(Image { url, width, height }))
+}
+
+pub fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+   rounded_picture(url, width, height, false)
+}
+
+/// A game's icon, rounded like a photo only when it's a full square: one
+/// with see-through corners (a shape of its own) is kept as it is.
+pub fn icon_picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+   rounded_picture(url, width, height, true)
+}
+
+/// The rounded copy of `url` once it's filed, in strips side by
+/// side for a big photo; `icon`: only if it's a full square.
+fn rounded_picture(url: String, width: u32, height: u32, icon: bool) -> Result<Node, String> {
+   match crate::rounded::source(&url, width, height, icon) {
+      crate::rounded::Shown::Blank => spacer(width, height),
+      crate::rounded::Shown::Url(url) => {
+         node(STATIC, &Component::Image(Image { url, width, height }))
+      },
+      crate::rounded::Shown::Strips(strips) if strips.len() == 1 => {
+         let (url, _) = strips.into_iter().next().unwrap_or_default();
+         node(STATIC, &Component::Image(Image { url, width, height }))
+      },
+      crate::rounded::Shown::Strips(strips) => {
+         let line = row(Space::None)?;
+         for (url, strip_w) in strips {
+            line.insert(
+               &node(
+                  STATIC,
+                  &Component::Image(Image {
+                     url,
+                     width: strip_w,
+                     height,
+                  }),
+               )?,
+               None,
+            );
+         }
+         Ok(line)
+      },
+   }
 }
 
 /// A section: an uppercase label over its rows, like Discord's settings.

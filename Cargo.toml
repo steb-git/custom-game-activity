@@ -1,6 +1,6 @@
 [package]
 name    = "custom-game-activity"
-version = "2.3.3"
+version = "2.4.0"
 edition = "2024"
 publish = false
 
@@ -10,6 +10,10 @@ crate-type = [ "cdylib" ]
 [dependencies]
 # Needs a Sunbird with the `gateway-send` interface: stable v0.8.2 or newer.
 sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", tag = "v0.8.2" }
+# Decoding and re-encoding photos that are too big to round as-is.
+jpeg-decoder = { version = "0.3", default-features = false }
+png          = "0.17"
+jpeg-encoder = { version = "0.6", default-features = false, features = [ "std" ] }
 
 [profile.release]
 codegen-units = 1

@@ -38,7 +38,9 @@ use crate::{
       BADGE_PX,
       BANNER_H,
       BANNER_W,
+      BLURPLE,
       BODY_LINE,
+      BUTTON_H,
       CARD_ART,
       DETAILS_HEADING_PX,
       DETAILS_ICON,
@@ -60,6 +62,8 @@ use crate::{
       HEADING_LINE,
       LABEL_LINE,
       LINKS_PANE,
+      LIST_BANNER_H,
+      LIST_BANNER_W,
       LIVE_PANE,
       LIVE_X,
       PANE_PAD,
@@ -82,12 +86,12 @@ use crate::{
       STATUS_LABEL_W,
       STATUS_PANE,
       STATUS_X,
+      TILE_ICON,
       TILE_TEXT_H,
       TILE_W,
       TOP_FRAME_TALL,
       YELLOW,
       button_px,
-      heading_px,
       lines_px,
       logo_size,
       padded_label,
@@ -95,6 +99,7 @@ use crate::{
       result_name,
       result_rows,
       spread_title,
+      text_px,
       tile_lines,
       wrap,
    },
@@ -109,6 +114,7 @@ use crate::{
       ACTIVITY_ICON,
       ART_POSTER,
       ART_SQUARE,
+      Clearing,
       Config,
       ENABLED_KEY,
       Footer,
@@ -181,6 +187,7 @@ use crate::{
       framed_split,
       glyph,
       icon_node,
+      icon_picture,
       input,
       node,
       pane,
@@ -190,6 +197,7 @@ use crate::{
       rule,
       section,
       spacer,
+      square_picture,
       swap_child,
       switch_block,
       text,
@@ -251,6 +259,10 @@ const PAGE_LABEL: &str = "\u{a0}\u{a0}View Game Page\u{a0}\u{a0}";
 pub const DETAILS_COMMUNITY: u32 = 900;
 pub const DETAILS_WIKI: u32 = 901;
 pub const DETAILS_TRAILER: u32 = 902;
+/// The recents' Remove all, and its Cancel and Yes, delete.
+pub const CLEAR_RECENTS: u32 = 903;
+pub const CLEAR_CANCEL: u32 = 904;
+pub const CLEAR_YES: u32 = 905;
 /// The menu's title over its settings, and over a game's page.
 const SETTINGS_TITLE: &str = "Custom Game Activity · Settings";
 const GAME_PAGE_TITLE: &str = "Custom Game Activity · Game Page";
@@ -270,7 +282,9 @@ const _: () = assert!(
       && (PLAYED_BASE + REMOVE_OFFSET) as usize + RECENTS <= (RECENT_BASE + PAGE_OFFSET) as usize
       && (PLAYED_BASE + PAGE_OFFSET) as usize + RECENTS <= DETAILS_COMMUNITY as usize
       && DETAILS_COMMUNITY < DETAILS_TRAILER
-      && DETAILS_TRAILER < STATIC
+      && DETAILS_TRAILER < CLEAR_RECENTS
+      && CLEAR_RECENTS < CLEAR_YES
+      && CLEAR_YES < STATIC
 );
 
 /// Which row of Status Details a [`StatusLine`] is.
@@ -896,8 +910,19 @@ pub fn open(generation: u64) -> Result<(), String> {
    body.insert(&about_section()?, None);
    body.insert(&node(STATIC, &Component::Divider)?, None);
    body.insert(&support_lines()?, None);
-
    root.insert(&body, None);
+   // Where photos are drawn once as icons, to be rounded: in the
+   // root, after whichever view shows. A scroll area no taller than nothing,
+   // so the icons are built (which files them) but never seen, and take no
+   // room (a plain row showed them as 20 px squares above the game page).
+   let warm = node(
+      STATIC,
+      &Component::Scroll(Scroll {
+         max_height: Some(0),
+         columns:    1,
+      }),
+   )?;
+   root.insert(&warm, None);
 
    let mounted = open_page(SETTINGS_TITLE, &root).map_err(|err| err.name().to_owned())?;
    with(|state| {
@@ -905,6 +930,7 @@ pub fn open(generation: u64) -> Result<(), String> {
          mounted,
          root,
          body,
+         warm,
          details: None,
          footer: None,
          viewing: None,
@@ -933,8 +959,17 @@ pub fn open(generation: u64) -> Result<(), String> {
          typed_at: 0,
          waiting: false,
          shown: vec![],
+         drawn_status: String::new(),
+         drawn_platform: String::new(),
+         drawn_switches: None,
+         drawn_timer: None,
+         settings_stale: false,
+         clearing: Clearing::Idle,
+         cleared_text: None,
+         clear_base: RECENT_BASE,
       });
    });
+   crate::rounded::page_opened();
    refresh_page();
    Ok(())
 }
@@ -957,37 +992,53 @@ pub fn refresh_page() {
          .iter()
          .map(|game| state.known(game))
          .collect::<Vec<_>>();
+      // A grid shows posters; a list, banners.
       let posters = |games: &[Game]| {
          games
             .iter()
-            .map(|game| (game.clone(), state.poster(game)))
+            .map(|game| {
+               let art = if state.grid {
+                  state.poster(game)
+               } else {
+                  state.list_art(game)
+               };
+               (game.clone(), art)
+            })
             .collect::<Vec<_>>()
       };
       let (recent, played) = (posters(&recent), posters(&played));
       let grid = state.grid;
+      let at = now();
       let Some(page) = state.page.as_mut() else {
          return;
       };
 
       // Built before the old parts go, so a failure leaves the card as it was.
+      // The new parts go in before the old ones come out, so the page never
+      // gets shorter in between (which would jump a page scrolled down).
       match view.parts() {
          Ok((parts, timer)) => {
+            let first_old = page.parts.first();
+            for part in &parts {
+               page.card.insert(part, first_old);
+            }
             for old in page.parts.drain(..) {
                page.card.remove(&old);
             }
-            for part in &parts {
-               page.card.insert(part, None);
-            }
             page.parts = parts;
             page.timer = timer;
+            page.drawn_timer = None;
          },
          Err(err) => write(Level::Warn, &format!("card: {err}")),
       }
 
-      for (switch, label, on) in [
+      let switches = [
          (&page.enabled_switch, ENABLED_LABEL, enabled),
          (&page.real_switch, REAL_GAMES_LABEL, real_first),
-      ] {
+      ];
+      let unchanged = page.drawn_switches == Some((enabled, real_first));
+      page.drawn_switches = Some((enabled, real_first));
+      for (switch, label, on) in switches.into_iter().filter(|_| !unchanged) {
          let toggle = Component::Toggle(Toggle {
             label: label.to_owned(),
             on,
@@ -997,36 +1048,84 @@ pub fn refresh_page() {
          }
       }
 
-      if let Ok(fresh) = status_grid(&lines) {
+      // Rebuilt only when what they show changed.
+      let status = lines
+         .iter()
+         .map(|line| format!("{}\u{1}{}\u{1}{:?}", line.label, line.value, line.color))
+         .collect::<Vec<_>>()
+         .join("\u{2}")
+         + "\u{2}"
+         + &platform;
+      if status != page.drawn_status
+         && let Ok(fresh) = status_grid(&lines)
+      {
          swap_child(&page.status, &mut page.status_grid, fresh);
+         page.drawn_status = status;
       }
-      if let Ok(fresh) = platform_grid(&platform) {
+      if platform != page.drawn_platform
+         && let Ok(fresh) = platform_grid(&platform)
+      {
          swap_child(&page.platform_area, &mut page.platform_grid, fresh);
+         page.drawn_platform = platform;
       }
 
-      for old in page.recent.drain(..) {
-         page.recents.remove(&old);
-      }
+      // The new shelves go in before the old ones come out (see the card).
+      let old_recent = std::mem::take(&mut page.recent);
+      let before = old_recent.first();
       page.drawn_recent = recent.iter().map(|(game, _)| game.id.clone()).collect();
       page.drawn_played = played.iter().map(|(game, _)| game.id.clone()).collect();
-      if (!recent.is_empty() || !played.is_empty())
+      // Cleared and counting down: the shelf stays to say so, empty.
+      if let Clearing::Cleared(until, _) = page.clearing
+         && until <= at
+      {
+         page.clearing = Clearing::Idle;
+      }
+      // The question goes with the games it was about, whatever took them.
+      if page.clearing == Clearing::Asking && recent.is_empty() && played.is_empty() {
+         page.clearing = Clearing::Idle;
+      }
+      // The shelf the countdown shows on: the one Remove all was on.
+      let cleared_on = match page.clearing {
+         Clearing::Cleared(_, base) => Some(base),
+         _ => None,
+      };
+      let cleared = cleared_on.is_some();
+      page.cleared_text = None;
+      if (!recent.is_empty() || !played.is_empty() || cleared)
          && let Ok(label) = text("RECENTS", TextStyle::Label)
       {
-         page.recents.insert(&label, None);
+         page.recents.insert(&label, before);
          page.recent.push(label);
       }
       for (label, base, games) in [
          ("Your custom games", RECENT_BASE, &recent),
          ("Games you played", PLAYED_BASE, &played),
       ] {
-         if games.is_empty() {
+         // The first shelf shown carries Remove all.
+         let first = page.recent.len() == 1;
+         if games.is_empty() && cleared_on != Some(base) {
             continue;
          }
-         let Ok(block) = shelf(label, base, games, grid) else {
+         let control = if first {
+            page.clear_base = base;
+            clear_control(page.clearing, at).ok()
+         } else {
+            None
+         };
+         let control = control.map(|(node, px, countdown)| {
+            if countdown.is_some() {
+               page.cleared_text = countdown;
+            }
+            (node, px)
+         });
+         let Ok(block) = shelf(label, base, games, grid, control) else {
             continue;
          };
-         page.recents.insert(&block, None);
+         page.recents.insert(&block, before);
          page.recent.push(block);
+      }
+      for old in &old_recent {
+         page.recents.remove(old);
       }
    });
 }
@@ -1153,12 +1252,17 @@ fn blank_lines() -> Result<Node, String> {
 /// How wide a list's art is: the placeholder's two icons.
 const LIST_ART_W: u32 = ICON_PX * 2;
 
-/// How tall a tile's art is: a poster, or a square icon.
-const fn art_height(art: Option<&(String, bool)>) -> u32 {
+/// How big a tile's art is: a poster, or a square icon.
+const fn art_size(art: Option<&(String, bool)>) -> (u32, u32) {
    match art {
-      Some((_, true)) => POSTER_H,
-      _ => POSTER_W,
+      Some((_, true)) => (POSTER_W, POSTER_H),
+      _ => (TILE_ICON, TILE_ICON),
    }
+}
+
+/// How tall a tile's art is.
+const fn art_height(art: Option<&(String, bool)>) -> u32 {
+   art_size(art).1
 }
 
 /// One game in a grid: its art, its name on two lines, then its buttons.
@@ -1184,7 +1288,8 @@ fn tile(
          );
       },
       Some((url, _)) => {
-         art_box.insert(&picture(url.clone(), POSTER_W, art_height(art))?, None);
+         let (width, height) = art_size(art);
+         art_box.insert(&picture(url.clone(), width, height)?, None);
       },
       None => {},
    }
@@ -1270,12 +1375,20 @@ fn shelf(
    base: u32,
    games: &[(Game, Option<(String, bool)>)],
    grid: bool,
+   control: Option<(Node, u32)>,
 ) -> Result<Node, String> {
    let block = column(Space::Sm)?;
    let heading = row(Space::Xs)?;
    heading.insert(&glyph(CLOCK)?, None);
    heading.insert(&text(label, TextStyle::Body)?, None);
-   block.insert(&heading, None);
+   // Remove all (or its question, or the countdown) on the right.
+   match control {
+      Some((right, right_px)) => {
+         let heading_px = ICON_PX + GAP_XS + text_px(label);
+         block.insert(&spread(&heading, heading_px, &right, right_px)?, None);
+      },
+      None => block.insert(&heading, None),
+   }
 
    let load = |at: u32| {
       node(
@@ -1302,7 +1415,7 @@ fn shelf(
          .iter()
          .map(|(_, poster)| art_height(poster.as_ref()))
          .max()
-         .unwrap_or(POSTER_W);
+         .unwrap_or(TILE_ICON);
       let mut tiles = Vec::with_capacity(games.len());
       for (at, (game, poster)) in (0u32..).zip(games) {
          tiles.push(tile(
@@ -1317,22 +1430,30 @@ fn shelf(
       block.insert(&grid_of(&tiles, tallest + TILE_TEXT_H)?, None);
    } else {
       let list = column(Space::Sm)?;
+      let any_banner = games.iter().any(|(_, art)| matches!(art, Some((_, true))));
       for (at, (game, poster)) in (0u32..).zip(games) {
          let line = row(Space::Md)?;
-         if let Some((url, portrait)) = poster {
-            let height = if *portrait {
-               PREDICTION_ART * 3 / 2
+         if let Some((url, banner)) = poster {
+            // Every list's art as wide as a banner (or, with Art on Square,
+            // the placeholder's two icons), so the names line up.
+            let width = if any_banner {
+               LIST_BANNER_W
             } else {
-               PREDICTION_ART
+               LIST_ART_W
             };
-            // Every list's art as wide as the placeholder's two icons, so
-            // the names line up.
-            let cell = aligned_column(Space::None, Align::Center)?;
-            cell.insert(&spacer(LIST_ART_W, 0)?, None);
+            // Start-aligned: a column in a row takes a share of its width,
+            // and would centre the art in it.
+            let cell = aligned_column(Space::None, Align::Start)?;
+            cell.insert(&spacer(width, 0)?, None);
             if url.is_empty() {
-               cell.insert(&crate::ui::placeholder(2, 3)?, None);
+               cell.insert(
+                  &crate::ui::placeholder(LIST_BANNER_W / ICON_PX, LIST_BANNER_H / ICON_PX)?,
+                  None,
+               );
+            } else if *banner {
+               cell.insert(&picture(url.clone(), LIST_BANNER_W, LIST_BANNER_H)?, None);
             } else {
-               cell.insert(&picture(url.clone(), PREDICTION_ART, height)?, None);
+               cell.insert(&picture(url.clone(), PREDICTION_ART, PREDICTION_ART)?, None);
             }
             line.insert(&cell, None);
          }
@@ -1343,6 +1464,10 @@ fn shelf(
          line.insert(&load(at)?, None);
          line.insert(&remove(at)?, None);
          line.insert(&page(at)?, None);
+         // A line between games, the faint grey of the grid's lines.
+         if at > 0 {
+            list.insert(&crate::ui::hrule(BANNER_W, Paint::Faint)?, None);
+         }
          list.insert(&line, None);
       }
       block.insert(&list, None);
@@ -1473,7 +1598,8 @@ fn details_info(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), 
       .and_then(|details| details.logo.clone())
       .and_then(|(url, w, h)| logo_size(w, h).map(|(w, h)| (url, w, h)))
    {
-      info.insert(&picture(url, w, h)?, None);
+      // The logo keeps its own shape.
+      info.insert(&square_picture(url, w, h)?, None);
       heights.push(h);
    }
    // Narrower when the STEAM or XBOX badge goes beside it.
@@ -1551,6 +1677,62 @@ fn frame_title(label: &str) -> Result<Node, String> {
 /// A button of the details view.
 fn details_button(tag: u32, label: &str, style: ButtonStyle) -> Result<Node, String> {
    node(tag, &button_component(label, None, style, false))
+}
+
+/// The recents' Remove all as it stands at `at`: the gray button (Sunbird
+/// has no clickable text; every button style but Primary and Danger draws
+/// as this gray one), the
+/// question with Cancel and Yes, delete, or the blurple countdown (also
+/// handed back, to be ticked down). Always a button's height, so the shelf
+/// doesn't shift as it changes.
+fn clear_control(clearing: Clearing, at: u64) -> Result<(Node, u32, Option<Node>), String> {
+   let line = row(Space::Xs)?;
+   line.insert(&spacer(1, BUTTON_H)?, None);
+   let mut countdown = None;
+   let px = match clearing {
+      Clearing::Idle => {
+         line.insert(
+            &details_button(CLEAR_RECENTS, REMOVE_ALL, ButtonStyle::Secondary)?,
+            None,
+         );
+         button_px(REMOVE_ALL)
+      },
+      Clearing::Asking => {
+         line.insert(&text(CLEAR_QUESTION, TextStyle::Body)?, None);
+         line.insert(&spacer(GAP_XS, 0)?, None);
+         line.insert(
+            &details_button(CLEAR_CANCEL, "Cancel", ButtonStyle::Secondary)?,
+            None,
+         );
+         line.insert(
+            &details_button(CLEAR_YES, "Yes, delete", ButtonStyle::Danger)?,
+            None,
+         );
+         text_px(CLEAR_QUESTION) + GAP_XS * 4 + button_px("Cancel") + button_px("Yes, delete")
+      },
+      Clearing::Cleared(until, _) => {
+         let words = cleared_words(until, at);
+         let node = colored(&words, TextStyle::Body, Some(BLURPLE))?;
+         line.insert(&node, None);
+         countdown = Some(node);
+         // The widest the count gets, so it stays put as it counts down.
+         text_px(&cleared_words(at + CLEARED_MS, at))
+      },
+   };
+   Ok((line, px + GAP_XS + 1, countdown))
+}
+
+/// The link's label and the question it asks.
+const REMOVE_ALL: &str = "Remove all";
+const CLEAR_QUESTION: &str = "Clear all your recent games, custom and played?";
+/// How long "cleared" shows before Remove all comes back.
+pub const CLEARED_MS: u64 = 8000;
+
+/// "All game history has been cleared. (Ns.)", N the whole seconds left
+/// until `until`, counted from `at`.
+pub fn cleared_words(until: u64, at: u64) -> String {
+   let left = until.saturating_sub(at).div_ceil(1000);
+   format!("All game history has been cleared. ({left}s.)")
 }
 
 /// `left` on the page's left margin and `right` pushed to its right one, on
@@ -1800,7 +1982,8 @@ fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), S
          &spacer((GLANCE_PANE * PIECE_PX - GLANCE_ICON) / 2 - PANE_PAD, 0)?,
          None,
       );
-      centred.insert(&picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
+      // The game's icon keeps its own design.
+      centred.insert(&icon_picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
       glance.insert(&centred, None);
       heights.push(GLANCE_ICON);
    }
@@ -1897,7 +2080,10 @@ fn info_frame(
          DETAILS_POSTER_H
       },
       Some((url, false)) => {
-         poster.insert(&picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?, None);
+         poster.insert(
+            &icon_picture(url.clone(), DETAILS_ICON, DETAILS_ICON)?,
+            None,
+         );
          DETAILS_ICON
       },
       None => 0,
@@ -1963,15 +2149,14 @@ fn details_view(
    details: &DetailsState<'_>,
 ) -> Result<Node, String> {
    let view = column(Space::Lg)?;
+   // The BETA pill on the left and Back on the right (the dialog's title
+   // names the page), close over the banner.
+   let top = column(Space::Sm)?;
    let (back, back_px) = button_group(&[(DETAILS_BACK, "Back", ButtonStyle::Secondary, None)])?;
-   let title = "Game Details";
-   let heading = row(Space::Sm)?;
-   heading.insert(&text(title, TextStyle::Heading)?, None);
-   heading.insert(&badge("BETA", crate::layout::BLURPLE)?, None);
-   view.insert(
+   top.insert(
       &spread(
-         &heading,
-         heading_px(title) + GAP_SM + pill_px("BETA"),
+         &badge("BETA", crate::layout::BLURPLE)?,
+         pill_px("BETA"),
          &back,
          back_px,
       )?,
@@ -1982,11 +2167,12 @@ fn details_view(
       _ => None,
    };
    if let Some(details) = ready.filter(|details| !details.banner.is_empty()) {
-      view.insert(
+      top.insert(
          &unstretched(&picture(details.banner.clone(), BANNER_W, BANNER_H)?)?,
          None,
       );
    }
+   view.insert(&top, None);
 
    view.insert(&info_frame(game, art, details)?, None);
 
@@ -2092,7 +2278,16 @@ pub fn show_details() {
       if entering {
          page.root.remove(&page.body);
       }
-      swap_child(&page.root, &mut page.details, view);
+      // In the old view's place (in before it goes out, so the page never
+      // gets shorter in between), or before the warm-up area, which stays out
+      // of sight at the foot.
+      if let Some(old) = page.details.take() {
+         page.root.insert(&view, Some(&old));
+         page.root.remove(&old);
+      } else {
+         page.root.insert(&view, Some(&page.warm));
+      }
+      page.details = Some(view);
       // A Back left in the root must stay its last child.
       if let Some(Footer::InRoot(back)) = &page.footer {
          page.root.remove(back);
@@ -2115,13 +2310,17 @@ pub fn close_details() {
          page.root.remove(&back);
       }
       let view = page.details.take()?;
+      page.root.insert(&page.body, Some(&view));
       page.root.remove(&view);
-      page.root.insert(&page.body, None);
-      Some(())
+      Some(std::mem::take(&mut page.settings_stale))
    })
    .flatten();
-   if left.is_some() {
+   if let Some(stale) = left {
       remount(false);
+      // Pictures rounded while the game's page showed.
+      if stale {
+         refresh_page();
+      }
    }
 }
 
@@ -2212,6 +2411,9 @@ fn remount(game_page: bool) {
       };
       match opened {
          Ok((mounted, footer)) => {
+            // The warm-up row goes along, icons and all.
+            page.root.remove(&page.warm);
+            fresh.insert(&page.warm, None);
             let old_root = std::mem::replace(&mut page.root, fresh);
             let old_mounted = std::mem::replace(&mut page.mounted, mounted);
             let old_footer = std::mem::replace(&mut page.footer, footer);
@@ -2222,7 +2424,7 @@ fn remount(game_page: bool) {
             // page's last child so Sunbird pins it in the footer.
             write(Level::Warn, &format!("menu title: {err}"));
             fresh.remove(view);
-            page.root.insert(view, None);
+            page.root.insert(view, Some(&page.warm));
             if game_page && let Ok(back) = back_to_settings() {
                page.root.insert(&back, None);
                page.footer = Some(Footer::InRoot(back));

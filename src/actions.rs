@@ -21,6 +21,10 @@ use crate::{
       ACCOUNT_BUTTON,
       ACTIVITY_ART_SWITCH,
       ART_SWITCH,
+      CLEAR_CANCEL,
+      CLEAR_RECENTS,
+      CLEAR_YES,
+      CLEARED_MS,
       CardView,
       DETAILS_BACK,
       DETAILS_COMMUNITY,
@@ -47,6 +51,7 @@ use crate::{
       TITLE_BUTTON,
       TITLE_INPUT,
       VIEW_SWITCH,
+      cleared_words,
       close_details,
       open,
       refresh_page,
@@ -68,6 +73,7 @@ use crate::{
       ART_KEY,
       ART_POSTER,
       ART_SQUARE,
+      Clearing,
       ENABLED_KEY,
       KEEP_TIMER_KEY,
       MANUAL_KEY,
@@ -159,6 +165,100 @@ fn forget(base: u32, at: usize) {
       save_games(key, list);
    });
    refresh_page();
+}
+
+/// The recents' Remove all, Cancel and Yes, delete.
+fn clear_pressed(tag: u32) {
+   let generation = with(|state| {
+      let page = state.page.as_mut()?;
+      // Only from the state that shows the button (a double click's second
+      // press comes after it changed).
+      match (tag, page.clearing) {
+         (CLEAR_RECENTS, Clearing::Idle) => page.clearing = Clearing::Asking,
+         (CLEAR_CANCEL, Clearing::Asking) => page.clearing = Clearing::Idle,
+         (CLEAR_YES, Clearing::Asking) => {
+            page.clearing = Clearing::Cleared(now() + CLEARED_MS, page.clear_base);
+            let generation = page.generation;
+            state.recent.clear();
+            state.played.clear();
+            save_games(RECENT_KEY, &state.recent);
+            save_games(PLAYED_KEY, &state.played);
+            return Some(Some(generation));
+         },
+         _ => return None,
+      }
+      Some(None)
+   })
+   .flatten();
+   let Some(generation) = generation else {
+      return;
+   };
+   refresh_page();
+   if let Some(generation) = generation {
+      defer(crate::DEFER_CLEARED, generation);
+   }
+}
+
+/// Counts the recents' "cleared" message down each second, then puts Remove
+/// all back, while menu `generation` is open and the count is the one
+/// started (a second clear starts its own).
+pub async fn count_down_cleared(generation: u64) {
+   loop {
+      // To the next whole second left, so each tick shows a new number.
+      let wait = with(|state| {
+         let page = state
+            .page
+            .as_ref()
+            .filter(|page| page.generation == generation)?;
+         let Clearing::Cleared(until, _) = page.clearing else {
+            return None;
+         };
+         let left = until.saturating_sub(now());
+         Some(
+            match left % 1000 {
+               0 => 1000,
+               part => part,
+            }
+            .min(left.max(1)),
+         )
+      })
+      .flatten();
+      let Some(wait) = wait else {
+         return;
+      };
+      sleep(u32::try_from(wait).unwrap_or(1000)).await;
+      let done = with(|state| {
+         let page = state
+            .page
+            .as_mut()
+            .filter(|page| page.generation == generation)?;
+         let Clearing::Cleared(until, _) = page.clearing else {
+            return None;
+         };
+         let at = now();
+         if until <= at {
+            page.clearing = Clearing::Idle;
+            return Some(true);
+         }
+         if let Some(countdown) = &page.cleared_text {
+            let _ = countdown.update(&Component::Text(Text {
+               value: cleared_words(until, at),
+               style: TextStyle::Body,
+               color: Some(crate::layout::BLURPLE),
+            }));
+         }
+         Some(false)
+      })
+      .flatten();
+      match done {
+         Some(true) => {
+            refresh_page();
+            return;
+         },
+         Some(false) => {},
+         None => return,
+      }
+   }
 }
 
 /// The Activity art switch. Box art is fetched by `handle` after this, if
@@ -531,6 +631,8 @@ pub async fn show_page() {
    };
    // Dropped outside `with`: closing it may call back into the host.
    drop(stale);
+   // Icons drawn in it were never filed.
+   crate::rounded::page_closed();
    if let Err(err) = open(generation) {
       write(Level::Warn, &format!("open page failed: {err}"));
       toast("Couldn't open the menu on this Discord build.");
@@ -565,17 +667,29 @@ pub async fn tick_timer(generation: u64) {
    loop {
       sleep(TIMER_TICK_MS).await;
       let alive = with(|state| {
-         let view = CardView::of(state);
          let page = state
             .page
             .as_ref()
             .filter(|page| page.generation == generation)?;
-         if let Some(timer) = &page.timer {
+         // Kept ticking behind a game's page too (Sunbird doesn't redraw what's
+         // off the page), so it's right the moment the settings show again.
+         if page.timer.is_none() {
+            return Some(());
+         }
+         let view = CardView::of(state);
+         let shown = (view.time(), view.time_color());
+         let page = state.page.as_mut()?;
+         // Only when it reads differently: every change to a shown page
+         // makes Sunbird copy the whole page.
+         if page.drawn_timer.as_ref() != Some(&shown)
+            && let Some(timer) = &page.timer
+         {
             let _ = timer.update(&Component::Text(Text {
-               value: view.time(),
+               value: shown.0.clone(),
                style: TextStyle::Body,
-               color: Some(view.time_color()),
+               color: Some(shown.1),
             }));
+            page.drawn_timer = Some(shown);
          }
          Some(())
       })
@@ -583,6 +697,7 @@ pub async fn tick_timer(generation: u64) {
       if alive.is_none() {
          return;
       }
+      crate::rounded::save_if_due();
    }
 }
 
@@ -625,6 +740,8 @@ pub async fn handle(tag: u32, event: Event) {
          // Dropped outside `with`, like in `show_page`.
          let page = with(|state| state.page.take()).flatten();
          drop(page);
+         // Nothing drawn in a closed menu gets filed.
+         crate::rounded::page_closed();
          false
       },
       // Opening the menu applies box art it finds by itself.
@@ -705,6 +822,11 @@ pub async fn handle(tag: u32, event: Event) {
          false
       },
       (DETAILS_BACK..=DETAILS_XBOX, Event::Press) => details_pressed(tag),
+      // Clearing the recents changes nothing friends see.
+      (CLEAR_RECENTS..=CLEAR_YES, Event::Press) => {
+         clear_pressed(tag);
+         false
+      },
       (DETAILS_COMMUNITY..=DETAILS_TRAILER, Event::Press) => {
          open_link(tag);
          false

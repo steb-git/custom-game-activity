@@ -10,6 +10,7 @@
 
 // Pure helpers: they need nothing from the host, so `cargo test` builds and
 // tests them on the host.
+mod fit;
 mod game;
 mod layout;
 mod platform;
@@ -26,6 +27,7 @@ mod strings;
 #[cfg(not(test))] mod icons;
 #[cfg(not(test))] mod menu;
 #[cfg(not(test))] mod presence;
+#[cfg(not(test))] mod rounded;
 #[cfg(not(test))] mod state;
 #[cfg(not(test))] mod stores;
 #[cfg(not(test))] mod ui;
@@ -158,6 +160,10 @@ const DEFER_ACCOUNT: u32 = 4;
 const DEFER_SHRINK: u32 = 5;
 /// Counting how long the custom game shows, for its stats.
 const DEFER_STATS: u32 = 6;
+/// Rounding the photos (see `rounded`).
+const DEFER_ROUND: u32 = 7;
+/// The recents' "cleared" countdown (`id` = the menu's generation).
+pub const DEFER_CLEARED: u32 = 8;
 
 /// The gateway op of the presence updates the client sends.
 const PRESENCE_UPDATE: u32 = 3;
@@ -178,7 +184,7 @@ const SESSIONS_REPLACE: &str = "SESSIONS_REPLACE";
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and \
                  custom titles",
-   version: "2.3.3",
+   version: "2.4.0",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
@@ -220,6 +226,7 @@ impl Plugin for CustomGameActivity {
          recent,
          played: load_games(PLAYED_KEY),
          portraits: BTreeMap::new(),
+         steam_banners: BTreeMap::new(),
          small_posters: load_small_posters(),
          shrinking: false,
          shrink_failed_at: 0,
@@ -279,6 +286,8 @@ impl Plugin for CustomGameActivity {
          DEFER_ACCOUNT => keep_account_button().await,
          DEFER_SHRINK => shrink_posters().await,
          DEFER_STATS => keep_counting().await,
+         DEFER_ROUND => rounded::run(id).await,
+         DEFER_CLEARED => actions::count_down_cleared(id).await,
          _ => write(Level::Debug, &format!("unknown deferred tag {tag}")),
       }
    }
