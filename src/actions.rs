@@ -79,6 +79,7 @@ use crate::{
       SEARCHED_KEY,
       Started,
       State,
+      TIMER_KEEP,
       TITLE_KEY,
       VIEW_GRID,
       VIEW_KEY,
@@ -472,9 +473,9 @@ fn set_platform(at: usize) {
    preview_active("");
 }
 
-/// The "Keep the timer running" switch: on, the current start is saved so a
-/// Discord restart picks it up; off, the saved one goes, so the next restart
-/// or badge change starts the timer over.
+/// The Timer switch: Keep running, the current start is saved so a
+/// Discord restart picks it up; Restart, the saved one goes, so the next
+/// restart or badge change starts the timer over.
 fn set_keep_timer(on: bool) {
    with(|state| {
       state.config.keep_timer = on;
@@ -635,8 +636,8 @@ pub async fn handle(tag: u32, event: Event) {
          set_enabled(on);
          true
       },
-      (KEEP_TIMER, Event::Toggled(on)) => {
-         set_keep_timer(on);
+      (KEEP_TIMER, Event::Input(value)) => {
+         set_keep_timer(value == TIMER_KEEP);
          // Nothing friends see changes until the next start.
          false
       },

@@ -73,6 +73,9 @@ pub const KEEP_TIMER_KEY: &str = "keepTimer";
 /// When the shown game started, as `<id>:<ms>`, kept while [`KEEP_TIMER_KEY`]
 /// is on.
 pub const TIMER_KEY: &str = "timerStart";
+/// The Timer switch's two values.
+pub const TIMER_KEEP: &str = "keep";
+pub const TIMER_RESTART: &str = "restart";
 pub const RECENT_KEY: &str = "recentCustom";
 pub const PLAYED_KEY: &str = "recentPlayed";
 /// [`VIEW_GRID`] or [`VIEW_LIST`].
@@ -251,7 +254,6 @@ pub struct Page {
    /// The menu's two switches, redrawn with their value on every refresh.
    pub enabled_switch: Node,
    pub real_switch:    Node,
-   pub timer_switch:   Node,
    pub parts:          Vec<Node>,
    pub timer:          Option<Node>,
    pub predictions:    Node,

@@ -116,6 +116,8 @@ use crate::{
       Page,
       State,
       Stats,
+      TIMER_KEEP,
+      TIMER_RESTART,
       VIEW_GRID,
       VIEW_LIST,
       with,
@@ -208,7 +210,7 @@ pub const MANUAL_BUTTON: u32 = 6;
 pub const TITLE_INPUT: u32 = 7;
 pub const TITLE_BUTTON: u32 = 8;
 pub const REAL_GAMES: u32 = 9;
-/// The "Keep the timer running" switch.
+/// The Timer switch (keep running / restart), beside Activity art.
 pub const KEEP_TIMER: u32 = 10;
 /// The account bar button that opens the menu.
 pub const ACCOUNT_BUTTON: u32 = 11;
@@ -377,7 +379,7 @@ pub fn status_lines(state: &State) -> Vec<StatusLine> {
          }
          .to_owned(),
       ),
-      // The "Keep the timer running" switch.
+      // The Timer switch beside Activity art.
       StatusLine::new(
          Detail::Timer,
          icon(CLOCK),
@@ -452,7 +454,6 @@ fn platform_grid(platform: &str) -> Result<Node, String> {
 
 const ENABLED_LABEL: &str = "Show my custom game";
 const REAL_GAMES_LABEL: &str = "Let real games take over";
-const KEEP_TIMER_LABEL: &str = "Keep the timer running";
 
 // ---------------------------------------------------------------------------
 // Settings: the switch, and the way into the menu
@@ -836,7 +837,7 @@ fn now_playing(menu: &MenuSnapshot) -> Result<NowPlaying, String> {
    )?;
    block.insert(&switch, None);
    // Near the preview, since it changes the art the card shows.
-   block.insert(&activity_art_row(menu.box_art)?, None);
+   block.insert(&activity_art_row(menu.box_art, menu.keep_timer)?, None);
    Ok(NowPlaying {
       block,
       card,
@@ -889,15 +890,6 @@ pub fn open(generation: u64) -> Result<(), String> {
       "When Discord detects a game you're actually playing, show that instead.",
    )?;
    body.insert(&block, None);
-   let (block, timer_switch) = switch_block(
-      KEEP_TIMER,
-      KEEP_TIMER_LABEL,
-      menu.keep_timer,
-      // Two lines: page text doesn't wrap by itself.
-      "On: the elapsed time keeps counting when you change the badge or restart Discord.\nOff: it \
-       starts over each time.",
-   )?;
-   body.insert(&block, None);
    body.insert(&node(STATIC, &Component::Divider)?, None);
 
    // About, then where it works at the very foot
@@ -927,7 +919,6 @@ pub fn open(generation: u64) -> Result<(), String> {
          status_grid: Some(top.status_grid),
          enabled_switch: top.enabled_switch,
          real_switch,
-         timer_switch,
          drawn_recent: vec![],
          drawn_played: vec![],
          title_draft: menu.title,
@@ -954,11 +945,7 @@ pub fn refresh_page() {
    with(|state| {
       let view = CardView::of(state);
       let lines = status_lines(state);
-      let (enabled, real_first, keep_timer) = (
-         state.config.enabled,
-         state.config.real_first,
-         state.config.keep_timer,
-      );
+      let (enabled, real_first) = (state.config.enabled, state.config.real_first);
       let platform = state.config.platform.clone();
       let recent = state
          .recent
@@ -1000,7 +987,6 @@ pub fn refresh_page() {
       for (switch, label, on) in [
          (&page.enabled_switch, ENABLED_LABEL, enabled),
          (&page.real_switch, REAL_GAMES_LABEL, real_first),
-         (&page.timer_switch, KEEP_TIMER_LABEL, keep_timer),
       ] {
          let toggle = Component::Toggle(Toggle {
             label: label.to_owned(),
@@ -1094,11 +1080,15 @@ fn options_row(grid: bool, posters: bool) -> Result<Node, String> {
    Ok(line)
 }
 
-/// "Activity art: Game icon | Box art", right under the preview: what the
-/// activity itself shows (the recents' Art switch only changes the menu).
-/// The note sits on its own line, so the switch keeps its natural width
-/// instead of being squeezed (its labels wrapped beside a long note).
-fn activity_art_row(box_art: bool) -> Result<Node, String> {
+/// The room between the Activity art and Timer switches.
+const TIMER_GAP_PX: u32 = 24;
+
+/// "Activity art: Game icon | Box art" and "Timer: Keep running | Restart",
+/// right under the preview: what the activity itself shows (the recents' Art
+/// switch only changes the menu) and whether its elapsed time starts over.
+/// The notes sit on their own lines, so the switches keep their natural
+/// width instead of being squeezed (their labels wrapped beside a long note).
+fn activity_art_row(box_art: bool, keep_timer: bool) -> Result<Node, String> {
    let block = column(Space::Xs)?;
    let line = row(Space::Sm)?;
    line.insert(&text("Activity art", TextStyle::Muted)?, None);
@@ -1119,11 +1109,30 @@ fn activity_art_row(box_art: bool) -> Result<Node, String> {
       )?,
       None,
    );
+   // The timer's switch on the same line: both change what the card shows.
+   line.insert(&spacer(TIMER_GAP_PX, 0)?, None);
+   line.insert(&text("Timer", TextStyle::Muted)?, None);
+   line.insert(
+      &two_way(
+         KEEP_TIMER,
+         [
+            (TIMER_KEEP, "Keep\u{a0}running"),
+            (TIMER_RESTART, "Restart"),
+         ],
+         if keep_timer {
+            TIMER_KEEP
+         } else {
+            TIMER_RESTART
+         },
+      )?,
+      None,
+   );
    block.insert(&unstretched(&line)?, None);
    block.insert(
       &text(
          "Box art shows with any platform badge except None and Desktop, for games on the XBOX \
-          Store.",
+          Store.\nTimer: Keep running counts on through badge changes and Discord restarts; \
+          Restart starts over on each.",
          TextStyle::Muted,
       )?,
       None,
