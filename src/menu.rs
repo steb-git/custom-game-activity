@@ -900,12 +900,11 @@ pub fn open(generation: u64) -> Result<(), String> {
    body.insert(&about_section()?, None);
    body.insert(&node(STATIC, &Component::Divider)?, None);
    body.insert(&support_lines()?, None);
-   // EXPERIMENT: where photos are drawn once as icons, to be rounded.
-   let warm = row(Space::None)?;
-   body.insert(&warm, None);
-   crate::rounded::set_warm(Some(warm));
-
    root.insert(&body, None);
+   // EXPERIMENT: where photos are drawn once as icons, to be rounded: in the
+   // root, beside whichever view shows.
+   let warm = row(Space::None)?;
+   root.insert(&warm, None);
 
    let mounted = open_page(SETTINGS_TITLE, &root).map_err(|err| err.name().to_owned())?;
    with(|state| {
@@ -913,6 +912,7 @@ pub fn open(generation: u64) -> Result<(), String> {
          mounted,
          root,
          body,
+         warm,
          details: None,
          footer: None,
          viewing: None,
@@ -943,6 +943,7 @@ pub fn open(generation: u64) -> Result<(), String> {
          shown: vec![],
       });
    });
+   crate::rounded::page_opened();
    refresh_page();
    Ok(())
 }
@@ -2242,6 +2243,9 @@ fn remount(game_page: bool) {
       };
       match opened {
          Ok((mounted, footer)) => {
+            // EXPERIMENT: the warm-up row goes along, icons and all.
+            page.root.remove(&page.warm);
+            fresh.insert(&page.warm, None);
             let old_root = std::mem::replace(&mut page.root, fresh);
             let old_mounted = std::mem::replace(&mut page.mounted, mounted);
             let old_footer = std::mem::replace(&mut page.footer, footer);

@@ -33,6 +33,10 @@ const MAX_JPEG_BYTES: usize = (MAX_SVG_BYTES - SVG_OVERHEAD) / 4 * 3;
 const MAX_STRIPS: u32 = 4;
 /// The JPEG qualities tried, best first.
 const QUALITIES: [u8; 4] = [88, 80, 70, 60];
+/// The most pixels a photo may have to be decoded: Steam's 3840x1240 hero
+/// art is well under it, and a bigger one would take too much memory and
+/// time (Sunbird stops a plugin that runs 5 s of CPU at a stretch).
+const MAX_PIXELS: u64 = 12_000_000;
 /// What a picture with see-through parts is laid on before it's a JPEG:
 /// Discord's dark page.
 const BACKDROP: [u8; 3] = [0x2B, 0x2D, 0x31];
@@ -63,9 +67,16 @@ pub fn rounded(bytes: &[u8], width: u32, height: u32, radius: u32) -> Result<Vec
       }
    }
    let (pixels, from_w, from_h) = decode(bytes, mime)?;
-   let fitted = fill(&pixels, from_w, from_h, width, height);
+   let fitted = fill(&pixels, from_w, from_h, width, height)?;
+   drop(pixels);
    for quality in QUALITIES {
-      for strips in 1..=MAX_STRIPS {
+      // As many strips as the whole photo's JPEG needs, a strip's share of
+      // it each (strips come out a little bigger: each has its own headers).
+      let whole = encode(&fitted, width, height, quality)?.len();
+      let fewest = u32::try_from(whole.div_ceil(MAX_JPEG_BYTES))
+         .unwrap_or(u32::MAX)
+         .max(1);
+      for strips in fewest..=MAX_STRIPS {
          if let Some(made) = cut(&fitted, width, height, radius, strips, quality)? {
             return Ok(made);
          }
@@ -184,20 +195,40 @@ pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
    }
 }
 
-/// `bytes` (a `mime` picture) as RGB pixels, and their width and height.
+/// Refuses a photo of `width` x `height` too big to decode.
+fn check_size(width: u32, height: u32) -> Result<(), String> {
+   if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+      return Err(format!("{width}x{height}, too big to decode"));
+   }
+   Ok(())
+}
+
+/// `bytes` (a `mime` picture) as RGB pixels, and their width and height:
+/// a size too big to decode is refused before anything is decoded.
 fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, u32, u32), String> {
-   match mime {
+   let (pixels, channels, width, height) = match mime {
       "image/jpeg" => {
          let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
          let mut decoder = JpegDecoder::new_with_options(bytes, options);
-         let pixels = decoder.decode().map_err(|err| format!("JPEG: {err:?}"))?;
+         decoder
+            .decode_headers()
+            .map_err(|err| format!("JPEG: {err:?}"))?;
          let info = decoder.info().ok_or("JPEG: no size")?;
-         Ok((pixels, u32::from(info.width), u32::from(info.height)))
+         let (width, height) = (u32::from(info.width), u32::from(info.height));
+         check_size(width, height)?;
+         let pixels = decoder.decode().map_err(|err| format!("JPEG: {err:?}"))?;
+         // A grey JPEG comes out grey whatever was asked for.
+         let channels = decoder
+            .get_output_colorspace()
+            .ok_or("JPEG: no colours")?
+            .num_components();
+         (pixels, channels, width, height)
       },
       "image/png" => {
          let mut decoder = png::Decoder::new(Cursor::new(bytes));
          decoder.set_transformations(png::Transformations::normalize_to_color8());
          let mut reader = decoder.read_info().map_err(|err| format!("PNG: {err}"))?;
+         check_size(reader.info().width, reader.info().height)?;
          let mut pixels = vec![0; reader.output_buffer_size()];
          let frame = reader
             .next_frame(&mut pixels)
@@ -210,22 +241,33 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, u32, u32), String> {
             png::ColorType::Rgba => 4,
             png::ColorType::Indexed => return Err("PNG: palette left".to_owned()),
          };
-         Ok((to_rgb(&pixels, channels), frame.width, frame.height))
+         (pixels, channels, frame.width, frame.height)
       },
       "image/webp" => {
          let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
             .map_err(|err| format!("WebP: {err}"))?;
          let (width, height) = decoder.dimensions();
+         check_size(width, height)?;
          let size = decoder.output_buffer_size().ok_or("WebP: too big")?;
          let mut pixels = vec![0; size];
          decoder
             .read_image(&mut pixels)
             .map_err(|err| format!("WebP: {err}"))?;
          let channels = if decoder.has_alpha() { 4 } else { 3 };
-         Ok((to_rgb(&pixels, channels), width, height))
+         (pixels, channels, width, height)
       },
-      _ => Err(format!("{mime} can't be made smaller")),
+      _ => return Err(format!("{mime} can't be made smaller")),
+   };
+   // Exactly the pixels the size says, or it's not used: anything else
+   // would read past their end.
+   let wanted = u64::from(width) * u64::from(height) * channels as u64;
+   if !(1..=4).contains(&channels) || pixels.len() as u64 != wanted {
+      return Err(format!(
+         "{width}x{height}x{channels} decoded as {} bytes",
+         pixels.len()
+      ));
    }
+   Ok((to_rgb(&pixels, channels), width, height))
 }
 
 /// Pixels of `channels` (grey, grey + alpha, RGB or RGBA) as RGB, see-through
@@ -255,7 +297,16 @@ fn to_rgb(pixels: &[u8], channels: usize) -> Vec<u8> {
 /// `pixels` (RGB, `from_w` x `from_h`) scaled to cover `width` x `height`
 /// and cut down the middle to it: each pixel the average of the ones it
 /// covers.
-fn fill(pixels: &[u8], from_w: u32, from_h: u32, width: u32, height: u32) -> Vec<u8> {
+fn fill(
+   pixels: &[u8],
+   from_w: u32,
+   from_h: u32,
+   width: u32,
+   height: u32,
+) -> Result<Vec<u8>, String> {
+   if (pixels.len() as u64) < u64::from(from_w) * u64::from(from_h) * 3 {
+      return Err("fewer pixels than the size says".to_owned());
+   }
    let (from_w, from_h) = (u64::from(from_w.max(1)), u64::from(from_h.max(1)));
    let (to_w, to_h) = (u64::from(width.max(1)), u64::from(height.max(1)));
    // The part of the source that's kept, the photo's middle, in the
@@ -290,7 +341,7 @@ fn fill(pixels: &[u8], from_w: u32, from_h: u32, width: u32, height: u32) -> Vec
          }
       }
    }
-   out
+   Ok(out)
 }
 
 /// `pixels` (RGB) as a JPEG of `quality`.
@@ -338,6 +389,26 @@ mod tests {
    }
 
    #[test]
+   fn a_big_grey_jpeg_is_made_without_a_panic() {
+      // A grey JPEG decodes to one channel whatever is asked for.
+      let grey: Vec<u8> = noise(400, 300).chunks(3).map(|pixel| pixel[0]).collect();
+      let mut photo = Vec::new();
+      Encoder::new(&mut photo, 95)
+         .encode(&grey, 400, 300, ColorType::Luma)
+         .unwrap();
+      assert!(photo.len() > MAX_JPEG_BYTES);
+      let strips = rounded(&photo, 200, 150, 10).unwrap();
+      assert_eq!(strips.iter().map(|strip| strip.width).sum::<u32>(), 200);
+   }
+
+   #[test]
+   fn a_photo_too_big_to_decode_is_refused() {
+      assert!(check_size(20_000, 20_000).is_err());
+      assert!(check_size(0, 10).is_err());
+      assert!(check_size(3840, 1240).is_ok());
+   }
+
+   #[test]
    fn a_small_photo_goes_in_as_it_is() {
       let photo = encode(&noise(40, 60), 40, 60, 80).unwrap();
       let strips = rounded(&photo, 120, 180, 10).unwrap();
@@ -365,11 +436,13 @@ mod tests {
          pixels.extend_from_slice(&[0; 6]);
          pixels.extend_from_slice(&[255; 6]);
       }
-      assert_eq!(fill(&pixels, 4, 2, 1, 1), vec![128, 128, 128]);
+      assert_eq!(fill(&pixels, 4, 2, 1, 1).unwrap(), vec![128, 128, 128]);
       // 2x1 into 2x1 keeps every pixel.
-      assert_eq!(fill(&[1, 2, 3, 4, 5, 6], 2, 1, 2, 1), vec![
+      assert_eq!(fill(&[1, 2, 3, 4, 5, 6], 2, 1, 2, 1).unwrap(), vec![
          1, 2, 3, 4, 5, 6
       ]);
+      // Too few pixels for the size is an error, not a read past the end.
+      assert!(fill(&[0; 5], 2, 1, 1, 1).is_err());
    }
 
    #[test]

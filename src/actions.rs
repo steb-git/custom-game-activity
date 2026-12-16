@@ -531,6 +531,8 @@ pub async fn show_page() {
    };
    // Dropped outside `with`: closing it may call back into the host.
    drop(stale);
+   // EXPERIMENT: icons drawn in it were never filed.
+   crate::rounded::page_closed();
    if let Err(err) = open(generation) {
       write(Level::Warn, &format!("open page failed: {err}"));
       toast("Couldn't open the menu on this Discord build.");
@@ -626,7 +628,7 @@ pub async fn handle(tag: u32, event: Event) {
          let page = with(|state| state.page.take()).flatten();
          drop(page);
          // EXPERIMENT: nothing drawn in a closed menu gets filed.
-         crate::rounded::set_warm(None);
+         crate::rounded::page_closed();
          false
       },
       // Opening the menu applies box art it finds by itself.

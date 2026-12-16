@@ -223,6 +223,9 @@ pub struct Page {
    pub root:           Node,
    /// Every section of the menu, taken out while a game's details show.
    pub body:           Node,
+   /// EXPERIMENT: where photos are drawn once as icons, to be rounded
+   /// (`rounded`): a child of `root` in every view, so always on screen.
+   pub warm:           Node,
    /// The details view, while it shows, and the recents shelf and game it's
    /// for.
    pub details:        Option<Node>,
@@ -322,7 +325,7 @@ pub struct State {
    /// Steam's listing with portrait art, by Steam app ID (`None`: none).
    pub portraits:         BTreeMap<String, Option<Listing>>,
    /// Steam's 460x215 store header by app ID, for the recents as a list.
-   pub steam_banners:     BTreeMap<String, String>,
+   pub steam_banners:     BTreeMap<String, Listing>,
    /// Discord's copies of Steam's posters at the Xbox posters' size, by the
    /// Steam poster's address ([`SMALL_POSTERS_KEY`]).
    pub small_posters:     BTreeMap<String, String>,
@@ -508,11 +511,13 @@ impl State {
 
    /// The Xbox Store's wide hero art for `game`, from its best-matching
    /// product.
-   fn xbox_banner(&self, game: &Game) -> Option<String> {
+   pub fn xbox_banner(&self, game: &Game) -> Option<String> {
+      // Only products with hero art: one without isn't the banner's pick.
       let listings = game
          .xbox
          .iter()
          .filter_map(|id| self.xbox.get(id)?.as_ref())
+         .filter(|item| !item.banner.is_empty())
          .map(|item| {
             Listing {
                title: item.title.clone(),
@@ -524,30 +529,35 @@ impl State {
       best_listing(&game.name, listings.iter()).map(|listing| listing.art.clone())
    }
 
-   /// Steam's store header for `game`, from the app its poster came from.
+   /// Steam's store header for `game`, from its best-matching app that has
+   /// one.
    fn steam_banner(&self, game: &Game) -> Option<String> {
       let listings = game
          .steam
          .iter()
-         .filter_map(|id| Some((id, self.portraits.get(id)?.as_ref()?)))
-         .collect::<Vec<_>>();
-      let picked = best_listing(&game.name, listings.iter().map(|(_, listing)| *listing))?;
-      let (id, _) = listings
-         .iter()
-         .find(|(_, listing)| std::ptr::eq(*listing, picked))?;
-      self.steam_banners.get(*id).cloned()
+         .filter_map(|id| self.steam_banners.get(id));
+      best_listing(&game.name, listings).map(|listing| listing.art.clone())
    }
 
    /// The art for `game` in the recents as a list, and whether it's a wide
-   /// banner: with posters on, the Xbox Store's hero art, else Steam's store
-   /// header, else the placeholder (an empty address); else Discord's icon.
+   /// banner (else a square icon): with posters on, a banner (see below);
+   /// else Discord's icon.
    pub fn list_art(&self, game: &Game) -> Option<(String, bool)> {
       if self.posters {
+         // Store art, else Discord's cover (cropped to the banner), else its
+         // icon in the banner's place, else the placeholder.
          let banner = self
             .xbox_banner(game)
-            .filter(|url| !url.is_empty())
-            .or_else(|| self.steam_banner(game));
-         return Some((banner.unwrap_or_default(), true));
+            .or_else(|| self.steam_banner(game))
+            .or_else(|| game.cover_url());
+         return Some(banner.map_or_else(
+            || {
+               game
+                  .icon_url()
+                  .map_or_else(|| (String::new(), true), |url| (url, false))
+            },
+            |url| (url, true),
+         ));
       }
       game.icon_url().map(|url| (url, false))
    }
@@ -586,7 +596,12 @@ impl State {
    /// Steam's poster at `url`, through Discord's resized copy once there's
    /// one: Steam has no smaller poster and doesn't resize its own.
    fn small_poster(&self, url: String) -> String {
-      self.small_posters.get(&url).cloned().unwrap_or(url)
+      // Copies saved before the tile grew are asked for at the new size.
+      self
+         .small_posters
+         .get(&url)
+         .map(|small| small.replace(crate::stores::OLD_SMALL_POSTER, crate::stores::SMALL_POSTER))
+         .unwrap_or(url)
    }
 
    /// Adds the time since it was last counted to the game showing, if any.

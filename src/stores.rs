@@ -900,9 +900,11 @@ pub async fn fetch_portraits() {
 /// Discord's image proxy, which serves a picture Discord has taken at any
 /// size.
 pub const MEDIA_PROXY: &str = "https://media.discordapp.net/";
-/// The size Steam's posters are shown at: the Xbox Store posters' 160x240
-/// (twice the tile's 80x120), where Steam's own are 300x450.
-const SMALL_POSTER: &str = "width=160&height=240";
+/// The size Steam's posters are shown at: the Xbox Store posters' 240x360
+/// (twice the tile's 120x180), where Steam's own are 300x450.
+pub const SMALL_POSTER: &str = "width=240&height=360";
+/// The size before the tile grew, in copies saved then.
+pub const OLD_SMALL_POSTER: &str = "width=160&height=240";
 
 /// Has Discord take each recent's Steam poster once, and keeps the address
 /// of its copy at [`SMALL_POSTER`] size: Steam has no smaller poster and
@@ -989,11 +991,12 @@ async fn fetch_portraits_for(games: &[Game]) {
       failed();
    }
    let wanted = with(|state| {
-      // Every Steam ID of every game without an Xbox poster: which one is
-      // the game is decided from Steam's titles when it's drawn.
+      // Every Steam ID of every game without an Xbox poster or hero art (the
+      // list's banner): which one is the game is decided from Steam's titles
+      // when it's drawn.
       let mut ids = games
          .iter()
-         .filter(|game| state.xbox_art(game, true).is_none())
+         .filter(|game| state.xbox_art(game, true).is_none() || state.xbox_banner(game).is_none())
          .flat_map(|game| game.steam.iter().cloned())
          .filter(|steam| !state.portraits.contains_key(steam))
          .collect::<Vec<_>>();
@@ -1042,10 +1045,11 @@ async fn fetch_portraits_for(games: &[Game]) {
             .iter()
             .any(|part| part.contains("..") || part.contains('\\') || part.starts_with('/'))
       {
-         banners.insert(
-            field(&item, "appid"),
-            format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &header)),
-         );
+         banners.insert(field(&item, "appid"), Listing {
+            title: field(&item, "name"),
+            game:  item.get("type").and_then(|t| t.integer()).unwrap_or(0) == 0,
+            art:   format!("{STEAM_ASSETS}/{}", format.replace("${FILENAME}", &header)),
+         });
       }
       // A path under Steam's asset host, like "steam/apps/730/${FILENAME}?t=…"
       // (the query is Steam's own cache key).
@@ -1124,7 +1128,7 @@ async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
                box_art: image("BoxArt", "w=512&h=512"),
                // Twice the recents' 80x120 tile, for sharp HiDPI screens;
                // quality 80 keeps it about a quarter of the 300x450 size.
-               poster:  image("Poster", "w=160&h=240&q=80"),
+               poster:  image("Poster", "w=240&h=360&q=80"),
                // 16:9, a little over the list's banner, which crops it.
                banner:  image("SuperHeroArt", "w=400&h=225&q=80"),
             },
