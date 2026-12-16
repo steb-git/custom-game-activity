@@ -8,16 +8,13 @@
 
 use std::io::Cursor;
 
+use jpeg_decoder::{
+   Decoder as JpegDecoder,
+   PixelFormat,
+};
 use jpeg_encoder::{
    ColorType,
    Encoder,
-};
-use zune_jpeg::{
-   JpegDecoder,
-   zune_core::{
-      colorspace::ColorSpace,
-      options::DecoderOptions,
-   },
 };
 
 use crate::proto::to_base64;
@@ -89,7 +86,7 @@ pub fn rounded(
          return Ok(vec![Strip { svg, width }]);
       }
    }
-   let (raw, channels, from_w, from_h) = decode(bytes, mime)?;
+   let (raw, channels, from_w, from_h) = decode(bytes, mime, width, height)?;
    if icon && !corners_solid(&raw, channels, from_w, from_h) {
       return Err("an icon with see-through corners".to_owned());
    }
@@ -244,7 +241,7 @@ fn dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
    match mime {
       "image/jpeg" => {
          let mut decoder = JpegDecoder::new(bytes);
-         decoder.decode_headers().ok()?;
+         decoder.read_info().ok()?;
          let info = decoder.info()?;
          Some((u32::from(info.width), u32::from(info.height)))
       },
@@ -252,11 +249,8 @@ fn dimensions(bytes: &[u8], mime: &str) -> Option<(u32, u32)> {
          let reader = png::Decoder::new(Cursor::new(bytes)).read_info().ok()?;
          Some((reader.info().width, reader.info().height))
       },
-      "image/webp" => {
-         image_webp::WebPDecoder::new(Cursor::new(bytes))
-            .ok()
-            .map(|decoder| decoder.dimensions())
-      },
+      // WebP isn't decoded: its size isn't needed.
+      "image/webp" => None,
       // GIF: its logical screen size, two little-endian u16s after "GIF89a".
       _ => {
          let size = bytes.get(6..10)?;
@@ -285,27 +279,75 @@ fn corners_solid(pixels: &[u8], channels: usize, width: u32, height: u32) -> boo
       })
 }
 
+/// The least size `from_w` x `from_h` can be scaled to that, cropped to the
+/// shape of `width` x `height`, still covers it.
+fn cover(from_w: u32, from_h: u32, width: u32, height: u32) -> (u32, u32) {
+   let (from_w, from_h) = (u64::from(from_w.max(1)), u64::from(from_h.max(1)));
+   let (width, height) = (u64::from(width), u64::from(height));
+   // Scaled by the larger of width / from_w and height / from_h.
+   let (w, h) = if width * from_h >= height * from_w {
+      (width, (from_h * width).div_ceil(from_w))
+   } else {
+      ((from_w * height).div_ceil(from_h), height)
+   };
+   (
+      u32::try_from(w).unwrap_or(u32::MAX),
+      u32::try_from(h).unwrap_or(u32::MAX),
+   )
+}
+
 /// `bytes` (a `mime` picture) as pixels, how many channels each (grey, grey
 /// + alpha, RGB or RGBA), and their width and height: a size too big to
-/// decode is refused before anything is decoded.
-fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, usize, u32, u32), String> {
+/// decode is refused before anything is decoded. A JPEG is decoded straight
+/// at a half, a quarter or an eighth of its size when that still covers
+/// `width` x `height`, which takes a fraction of the time and memory. WebP
+/// isn't decoded (Steam and the XBOX Store don't serve it, and it would add
+/// a decoder): one too big to go in as it is stays square.
+fn decode(
+   bytes: &[u8],
+   mime: &str,
+   width: u32,
+   height: u32,
+) -> Result<(Vec<u8>, usize, u32, u32), String> {
    let (pixels, channels, width, height) = match mime {
       "image/jpeg" => {
-         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-         let mut decoder = JpegDecoder::new_with_options(bytes, options);
-         decoder
-            .decode_headers()
-            .map_err(|err| format!("JPEG: {err:?}"))?;
+         let mut decoder = JpegDecoder::new(bytes);
+         decoder.read_info().map_err(|err| format!("JPEG: {err}"))?;
          let info = decoder.info().ok_or("JPEG: no size")?;
-         let (width, height) = (u32::from(info.width), u32::from(info.height));
-         check_size(width, height)?;
-         let pixels = decoder.decode().map_err(|err| format!("JPEG: {err:?}"))?;
-         // A grey JPEG comes out grey whatever was asked for.
-         let channels = decoder
-            .get_output_colorspace()
-            .ok_or("JPEG: no colours")?
-            .num_components();
-         (pixels, channels, width, height)
+         let (from_w, from_h) = (u32::from(info.width), u32::from(info.height));
+         check_size(from_w, from_h)?;
+         // The least size that, cropped to the shape, still covers the
+         // target, then the smallest scale giving at least that on both
+         // sides (the decoder's own pick need only cover one).
+         let (cover_w, cover_h) = cover(from_w, from_h, width, height);
+         let mut asked = (cover_w, cover_h);
+         loop {
+            let to_u16 = |side: u32| u16::try_from(side).unwrap_or(u16::MAX);
+            let (got_w, got_h) = decoder
+               .scale(to_u16(asked.0), to_u16(asked.1))
+               .map_err(|err| format!("JPEG: {err}"))?;
+            let (got_w, got_h) = (u32::from(got_w), u32::from(got_h));
+            if (got_w >= cover_w && got_h >= cover_h) || (got_w >= from_w && got_h >= from_h) {
+               break;
+            }
+            asked = (asked.0.saturating_mul(2), asked.1.saturating_mul(2));
+         }
+         let pixels = decoder.decode().map_err(|err| format!("JPEG: {err}"))?;
+         let info = decoder.info().ok_or("JPEG: no size")?;
+         let channels = match info.pixel_format {
+            PixelFormat::L8 => 1,
+            PixelFormat::RGB24 => 3,
+            // Rare in store art: left as it is.
+            PixelFormat::L16 | PixelFormat::CMYK32 => {
+               return Err(format!("JPEG: {:?} pixels", info.pixel_format));
+            },
+         };
+         (
+            pixels,
+            channels,
+            u32::from(info.width),
+            u32::from(info.height),
+         )
       },
       "image/png" => {
          let mut decoder = png::Decoder::new(Cursor::new(bytes));
@@ -325,19 +367,6 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Vec<u8>, usize, u32, u32), String
             png::ColorType::Indexed => return Err("PNG: palette left".to_owned()),
          };
          (pixels, channels, frame.width, frame.height)
-      },
-      "image/webp" => {
-         let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
-            .map_err(|err| format!("WebP: {err}"))?;
-         let (width, height) = decoder.dimensions();
-         check_size(width, height)?;
-         let size = decoder.output_buffer_size().ok_or("WebP: too big")?;
-         let mut pixels = vec![0; size];
-         decoder
-            .read_image(&mut pixels)
-            .map_err(|err| format!("WebP: {err}"))?;
-         let channels = if decoder.has_alpha() { 4 } else { 3 };
-         (pixels, channels, width, height)
       },
       _ => return Err(format!("{mime} can't be made smaller")),
    };

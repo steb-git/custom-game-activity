@@ -1374,9 +1374,9 @@ fn shelf(
          line.insert(&load(at)?, None);
          line.insert(&remove(at)?, None);
          line.insert(&page(at)?, None);
-         // A line between games.
+         // A line between games, the faint grey of the grid's lines.
          if at > 0 {
-            list.insert(&node(STATIC, &Component::Divider)?, None);
+            list.insert(&crate::ui::hrule(BANNER_W, Paint::Faint)?, None);
          }
          list.insert(&line, None);
       }

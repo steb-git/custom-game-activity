@@ -178,6 +178,16 @@ fn frame_edge(left: Piece, across: u32, right: Piece, paint: Paint) -> Result<No
    Ok(line)
 }
 
+/// A gapless horizontal line about `width` pixels long: the same pieces, so
+/// the same grey, as the vertical ones.
+pub fn hrule(width: u32, paint: Paint) -> Result<Node, String> {
+   let rule = row(Space::None)?;
+   for _ in 0..(width / PIECE_PX).max(2) {
+      rule.insert(&frame_piece(Piece::Across, paint)?, None);
+   }
+   Ok(rule)
+}
+
 /// A gapless vertical line about `height` pixels tall.
 pub fn rule(height: u32, paint: Paint) -> Result<Node, String> {
    rule_of(Piece::Down, height, paint)

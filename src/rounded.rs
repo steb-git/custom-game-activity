@@ -43,7 +43,12 @@ use crate::{
       refresh_page,
       show_details,
    },
-   state::with,
+   state::{
+      read,
+      save,
+      with,
+   },
+   strings::quote,
    sunbird::plugin::{
       host::{
          defer,
@@ -100,6 +105,16 @@ const PHOTO_IDLE_MS: u64 = 5 * 60 * 1000;
 const FORGET_IDLE_MS: u64 = 30 * 60 * 1000;
 /// How often the idle ones are looked for.
 const SWEEP_EVERY_MS: u64 = 60 * 1000;
+/// Where rounded pictures are saved, so a Discord restart only files them
+/// again instead of downloading and making them again.
+const SAVED_KEY: &str = "roundedPictures";
+/// How much of them is saved at most: Sunbird keeps a plugin's saved data in
+/// one file it writes whole on every save (stats and settings too), so it
+/// stays small; the ones shown least lately go first.
+const MAX_SAVED_BYTES: usize = 1024 * 1024;
+/// The XBOX Store resizes its pictures: asked for the size they're drawn at,
+/// cropped to it, they fit as they are, with nothing to decode.
+const XBOX_IMAGES: &str = "https://store-images.s-microsoft.com/";
 
 /// How to draw a picture: its address, or its rounded strips' filed paths
 /// and widths, side by side.
@@ -182,6 +197,11 @@ struct Rounding {
    /// The icon paths filed so far: the Sunbird slots taken.
    slots:       BTreeSet<String>,
    swept_at:    u64,
+   /// The saved pictures (`SAVED_KEY`), read on first use: when each was
+   /// last shown, and its strips (SVG, width).
+   saved:       Option<BTreeMap<String, (u64, Vec<(String, u32)>)>>,
+   /// Whether `saved` changed since it was last written.
+   unsaved:     bool,
 }
 
 thread_local! {
@@ -195,6 +215,15 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
    if !url.starts_with("https://") || width < MIN_SIDE || height < MIN_SIDE {
       return Shown::Url(url.to_owned());
    }
+   // An XBOX Store picture at the size it's drawn: its own address.
+   let sized;
+   let url = if url.starts_with(XBOX_IMAGES) {
+      let base = url.split('?').next().unwrap_or(url);
+      sized = format!("{base}?w={width}&h={height}&q=85&mode=crop");
+      sized.as_str()
+   } else {
+      url
+   };
    let mode = if icon { 'i' } else { 'p' };
    let key = format!("{width}x{height}:{mode}:{url}");
    let filed = ROUNDING.with_borrow_mut(|rounding| {
@@ -205,6 +234,22 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
          return Some(strips.clone());
       }
       if !rounding.rounds.contains_key(&key) {
+         // Saved from an earlier run: only filed again.
+         if let Some((used, strips)) = saved(rounding).get_mut(&key) {
+            *used = at;
+            let pieces = strips
+               .iter()
+               .map(|(svg, width)| {
+                  Piece {
+                     path:  filed_path(svg),
+                     svg:   svg.clone(),
+                     width: *width,
+                  }
+               })
+               .collect();
+            rounding.rounds.insert(key, Round::Made(pieces));
+            return None;
+         }
          let round = match rounding.photos.get(url) {
             None => {
                rounding.photos.insert(url.to_owned(), Photo::Loading);
@@ -242,9 +287,10 @@ pub fn page_opened() {
 }
 
 /// The menu closed: icons drawn in it were never filed, so they're drawn
-/// again in the next one.
+/// again in the next one. What's been rounded is saved.
 pub fn page_closed() {
    ROUNDING.with_borrow_mut(|rounding| {
+      write_saved(rounding);
       rounding.open = false;
       rounding.opening += 1;
       // Gone with the page's row.
@@ -433,7 +479,9 @@ async fn file() {
          if rounding.opening != opening {
             return false;
          }
-         for round in rounding.rounds.values_mut() {
+         // Filed, and kept to be saved.
+         let mut keep = Vec::new();
+         for (key, round) in &mut rounding.rounds {
             if let Round::Filing(drawn_in, pieces) = round
                && *drawn_in <= batch
             {
@@ -441,8 +489,21 @@ async fn file() {
                   .iter()
                   .map(|piece| (piece.path.clone(), piece.width))
                   .collect();
+               let svgs = pieces
+                  .iter_mut()
+                  .map(|piece| (std::mem::take(&mut piece.svg), piece.width))
+                  .collect();
                *round = Round::Filed(strips);
+               keep.push((key.clone(), svgs));
             }
+         }
+         if !keep.is_empty() {
+            let at = now();
+            let saved = saved(rounding);
+            for (key, svgs) in keep {
+               saved.insert(key, (at, svgs));
+            }
+            rounding.unsaved = true;
          }
          let (done, left): (Vec<_>, Vec<_>) = std::mem::take(&mut rounding.drawn)
             .into_iter()
@@ -576,6 +637,62 @@ fn sweep(rounding: &mut Rounding, at: u64) {
          rounding.photos.remove(&url);
       }
    }
+}
+
+/// The saved pictures, read from [`SAVED_KEY`] the first time.
+fn saved(rounding: &mut Rounding) -> &mut BTreeMap<String, (u64, Vec<(String, u32)>)> {
+   rounding.saved.get_or_insert_with(|| {
+      // {"<key>": {"u": <last shown, ms>, "s": [[<width>, "<svg>"], …]}, …}
+      read(SAVED_KEY).map_or_default(|map| {
+         map.entries()
+            .into_iter()
+            .filter_map(|(key, entry)| {
+               let used = entry.get("u")?.unsigned()?;
+               let strips = entry
+                  .get("s")?
+                  .items()
+                  .into_iter()
+                  .map(|strip| {
+                     let parts = strip.items();
+                     let width = u32::try_from(parts.first()?.unsigned()?).ok()?;
+                     Some((parts.get(1)?.text()?, width))
+                  })
+                  .collect::<Option<Vec<_>>>()?;
+               (!strips.is_empty()).then_some((key, (used, strips)))
+            })
+            .collect()
+      })
+   })
+}
+
+/// Writes the saved pictures if they changed, the ones shown least lately
+/// dropped first to stay under [`MAX_SAVED_BYTES`].
+fn write_saved(rounding: &mut Rounding) {
+   if !std::mem::take(&mut rounding.unsaved) {
+      return;
+   }
+   let saved = saved(rounding);
+   let mut by_use: Vec<(&String, &(u64, Vec<(String, u32)>))> = saved.iter().collect();
+   by_use.sort_by_key(|(_, (used, _))| std::cmp::Reverse(*used));
+   let mut total = 0;
+   let mut entries = Vec::new();
+   let mut kept = BTreeSet::new();
+   for (key, (used, strips)) in by_use {
+      let parts: Vec<String> = strips
+         .iter()
+         .map(|(svg, width)| format!("[{width},{}]", quote(svg)))
+         .collect();
+      let entry = format!(r#"{}:{{"u":{used},"s":[{}]}}"#, quote(key), parts.join(","));
+      total += entry.len();
+      if total > MAX_SAVED_BYTES {
+         break;
+      }
+      entries.push(entry);
+      kept.insert(key.clone());
+   }
+   save(SAVED_KEY, &format!("{{{}}}", entries.join(",")));
+   // The ones left out are let go here too.
+   saved.retain(|key, _| kept.contains(key));
 }
 
 /// `<w>x<h>:<mode>:<url>` split up: the size, whether it's an icon, the
