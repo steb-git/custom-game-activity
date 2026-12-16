@@ -410,11 +410,22 @@ pub fn title_px(title: &str) -> u32 {
 }
 /// `left` and `right` on one title line, `right` pushed toward its right end
 /// with no-break spaces, as long as the line stays within `width` pixels.
-/// Every space becomes a no-break one, so a title that still runs over can't
-/// wrap a word onto a second line.
+/// Every space becomes a no-break one, so the title can't wrap a word onto a
+/// second line, and a ight too long for the line is cut short with "…".
 pub fn spread_title(left: &str, right: &str, width: u32) -> String {
    let left = left.replace(' ', "\u{a0}");
-   let right = right.replace(' ', "\u{a0}");
+   let mut right = right.replace(' ', "\u{a0}");
+   let fits = |right: &str| title_px(&format!("{left}\u{a0}\u{a0}{right}")) <= width;
+   if !fits(&right) {
+      let mut chars: Vec<char> = right.chars().collect();
+      while !chars.is_empty() && !fits(&format!("{}…", chars.iter().collect::<String>())) {
+         chars.pop();
+      }
+      right = format!(
+         "{}…",
+         chars.iter().collect::<String>().trim_end_matches('\u{a0}')
+      );
+   }
    let mut gap = String::from("\u{a0}\u{a0}");
    while title_px(&format!("{left}{gap}\u{a0}{right}")) <= width {
       gap.push('\u{a0}');
@@ -704,12 +715,12 @@ mod tests {
       assert!(!rdr2.contains(' '));
       assert!(rdr2.ends_with("Red\u{a0}Dead\u{a0}Redemption\u{a0}2"));
       assert!(title_px(&rdr2) <= DIALOG_TITLE_PX);
-      // A name too long to spread keeps two spaces before it.
-      let long = "A".repeat(200);
-      assert_eq!(
-         spread_title("Game Page", &long, DIALOG_TITLE_PX),
-         format!("Game\u{a0}Page\u{a0}\u{a0}{long}")
-      );
+      // A name too long for the line is cut short, and still fits.
+      let long = "The Legend of Heroes: Trails of Cold Steel IV - The End of Saga, Deluxe";
+      let cut = spread_title("Custom Game Activity · Game Page", long, DIALOG_TITLE_PX);
+      assert!(cut.ends_with('…'), "{cut}");
+      assert!(!cut.contains(' '));
+      assert!(title_px(&cut) <= DIALOG_TITLE_PX);
    }
    #[test]
    fn padded_labels_fill_the_line() {

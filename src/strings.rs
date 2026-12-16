@@ -175,10 +175,36 @@ pub fn shown_time(ms: u64) -> String {
    format!("{whole}.{part} {unit}")
 }
 
+/// A saved timer start: the shown game's ID and when it started (ms), as
+/// `<id>:<ms>`.
+pub fn timer_text(id: &str, at: u64) -> String {
+   format!("{id}:{at}")
+}
+
+/// [`timer_text`] read back, if it holds a valid game ID and a start that
+/// isn't after `now` (a clock set back, or a damaged value).
+pub fn parse_timer(text: &str, now: u64) -> Option<(&str, u64)> {
+   let (id, at) = text.split_once(':')?;
+   let at: u64 = at.parse().ok()?;
+   (valid_id(id) && at > 0 && at <= now).then_some((id, at))
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
 
+   #[test]
+   fn timer_starts_round_trip() {
+      let id = "1445160676522856458";
+      let text = timer_text(id, 1_000);
+      assert_eq!(parse_timer(&text, 2_000), Some((id, 1_000)));
+      // A start after now, none at all, a bad ID or a damaged value: none.
+      assert_eq!(parse_timer(&text, 999), None);
+      assert_eq!(parse_timer(&timer_text(id, 0), 2_000), None);
+      assert_eq!(parse_timer("12:1000", 2_000), None);
+      assert_eq!(parse_timer(id, 2_000), None);
+      assert_eq!(parse_timer(&format!("{id}:soon"), 2_000), None);
+   }
    #[test]
    fn shown_time_reads_naturally() {
       assert_eq!(shown_time(0), "0 min");

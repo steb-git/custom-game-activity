@@ -163,8 +163,8 @@ const DEFER_STATS: u32 = 6;
 const PRESENCE_UPDATE: u32 = 3;
 /// The tag of the hook on them (the plugin's only send hook).
 const PRESENCE_HOOK: u32 = 0;
-/// The tag of the subscription to the account's sessions, whose games
-/// include a linked console's.
+/// The tag of the subscription to the account's sessions (the plugin's only
+/// subscription): their games include a linked console's.
 const SESSIONS_HOOK: u32 = 1;
 /// The event listing the account's sessions and what each plays.
 const SESSIONS_REPLACE: &str = "SESSIONS_REPLACE";
@@ -196,8 +196,9 @@ impl Plugin for CustomGameActivity {
       };
       let hook = intercept(PRESENCE_HOOK, PRESENCE_UPDATE)
          .map_err(|err| format!("presence hook refused: {err:?}"))?;
-      // A Discord build without the event refuses it: only console games
-      // are missed then.
+      // The account's sessions, for the games played on its other devices,
+      // such as a linked console. A Discord build without the event refuses
+      // it, and only those games are missed.
       let any = Filter {
          channel: None,
          guild:   None,
@@ -234,7 +235,6 @@ impl Plugin for CustomGameActivity {
          detected_seeded: false,
          remote: BTreeSet::new(),
          remote_seeded: false,
-         remote_logged: String::new(),
          showing: None,
          stats_tick: 0,
          page: None,

@@ -20,6 +20,7 @@ use crate::{
       Listing,
       XboxItem,
       best_listing,
+      newly_started,
    },
    layout::RECENTS,
    platform::{
@@ -33,7 +34,9 @@ use crate::{
       BoxArt,
    },
    strings::{
+      parse_timer,
       quote,
+      timer_text,
       valid_id,
    },
    sunbird::plugin::{
@@ -286,26 +289,30 @@ impl Started {
    pub fn load() -> Self {
       read_text(TIMER_KEY)
          .and_then(|text| {
-            let (id, at) = text.split_once(':')?;
-            Some(Self {
-               id: id.to_owned(),
-               at: at.parse().ok()?,
+            parse_timer(&text, now()).map(|(id, at)| {
+               Self {
+                  id: id.to_owned(),
+                  at,
+               }
             })
          })
-         .filter(|started| valid_id(&started.id) && started.at > 0)
          .unwrap_or_default()
    }
 
-   /// Saves it under [`TIMER_KEY`], or deletes that when there's no start.
+   /// Saves it under [`TIMER_KEY`], so a Discord restart picks it up.
    pub fn save(&self) {
       if self.id.is_empty() {
-         storage::delete(TIMER_KEY);
+         Self::forget();
       } else {
-         save_text(TIMER_KEY, &format!("{}:{}", self.id, self.at));
+         save_text(TIMER_KEY, &timer_text(&self.id, self.at));
       }
    }
-}
 
+   /// Deletes the saved start, so the next start counts from zero.
+   pub fn forget() {
+      storage::delete(TIMER_KEY);
+   }
+}
 #[expect(
    clippy::struct_excessive_bools,
    reason = "independent view and session flags, not a state machine"
@@ -358,9 +365,6 @@ pub struct State {
    /// play (a linked console), from `SESSIONS_REPLACE`.
    pub remote:            BTreeSet<String>,
    pub remote_seeded:     bool,
-   /// What the last `SESSIONS_REPLACE` was logged as, so an unchanged one
-   /// isn't logged again.
-   pub remote_logged:     String,
    /// The game friends see as the custom game right now, if any, and when
    /// its showing time was last counted (ms).
    pub showing:           Option<String>,
@@ -595,49 +599,44 @@ impl State {
    }
 
    /// Counts the real games in `detected` (a presence update's) that
-   /// weren't in the last one as played once more.
+   /// weren't in the last one as played once more. The first update after
+   /// start only notes the games already running.
    pub fn count_played(&mut self, detected: BTreeSet<String>) {
-      if !self.detected_seeded {
-         self.detected_seeded = true;
-         self.detected = detected;
-         return;
+      if self.detected_seeded {
+         let started: Vec<String> = newly_started(&self.detected, &detected, &self.remote)
+            .cloned()
+            .collect();
+         self.count_started(started);
       }
-      let mut counted = false;
-      for id in detected.difference(&self.detected) {
-         let stats = self.stats.entry(id.clone()).or_default();
-         stats.played = stats.played.saturating_add(1);
-         counted = true;
-      }
+      self.detected_seeded = true;
       self.detected = detected;
-      if counted {
-         save_stats(&self.stats);
-      }
    }
 
    /// [`State::count_played`] for the games the account's other sessions
    /// play, kept apart so neither source wipes the other's last set. A game
-   /// this client already counted as playing isn't counted again.
+   /// counted from either source isn't counted again from the other.
    pub fn count_remote(&mut self, playing: BTreeSet<String>) {
-      if !self.remote_seeded {
-         self.remote_seeded = true;
-         self.remote = playing;
-         return;
+      if self.remote_seeded {
+         let started: Vec<String> = newly_started(&self.remote, &playing, &self.detected)
+            .cloned()
+            .collect();
+         self.count_started(started);
       }
-      let mut counted = false;
-      for id in playing.difference(&self.remote) {
-         if self.detected.contains(id) {
-            continue;
-         }
-         let stats = self.stats.entry(id.clone()).or_default();
-         stats.played = stats.played.saturating_add(1);
-         counted = true;
-      }
+      self.remote_seeded = true;
       self.remote = playing;
-      if counted {
-         save_stats(&self.stats);
-      }
    }
 
+   /// One more play for each game in `started`.
+   fn count_started(&mut self, started: Vec<String>) {
+      if started.is_empty() {
+         return;
+      }
+      for id in started {
+         let stats = self.stats.entry(id).or_default();
+         stats.played = stats.played.saturating_add(1);
+      }
+      save_stats(&self.stats);
+   }
    /// A tall poster for `game`, whatever the recents' Art switch says: the
    /// Xbox Store's, else Steam's, if they're known.
    pub fn portrait(&self, game: &Game) -> Option<String> {

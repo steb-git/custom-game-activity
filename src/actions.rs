@@ -473,16 +473,16 @@ fn set_platform(at: usize) {
    preview_active("");
 }
 
-/// The Timer switch: Keep running, the current start is saved so a
-/// Discord restart picks it up; Restart, the saved one goes, so the next
-/// restart or badge change starts the timer over.
+/// The Timer switch. Keep running (on) saves the current start, so a
+/// Discord restart picks it up. Restart deletes the saved start, so the next
+/// Discord restart or badge change starts the timer over.
 fn set_keep_timer(on: bool) {
    with(|state| {
       state.config.keep_timer = on;
       if on {
          state.started.save();
       } else {
-         Started::default().save();
+         Started::forget();
       }
    });
    save_bool(KEEP_TIMER_KEY, on);
@@ -499,7 +499,7 @@ pub fn set_enabled(on: bool) {
       // starts over instead of counting the time it was off.
       if !on {
          state.started = Started::default();
-         state.started.save();
+         Started::forget();
          state.announce = true;
       }
    });

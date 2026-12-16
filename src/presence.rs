@@ -57,6 +57,19 @@ pub async fn keep_counting() {
    }
 }
 
+/// The game a "Playing" activity `item` is, unless it isn't a game, its ID
+/// isn't valid, or it's `active` (the custom game the plugin itself shows).
+fn played_game(item: &Value, active: Option<&str>) -> Option<Game> {
+   let id = field(item, "application_id");
+   (is_game(item) && valid_id(&id) && Some(id.as_str()) != active).then(|| {
+      Game {
+         id,
+         name: clip_name(&field(item, "name")),
+         ..Game::default()
+      }
+   })
+}
+
 /// Notes the real games Discord detected in the presence update `payload`,
 /// for the menu's "Games you played" and their stats.
 pub fn note_played(payload: &Value) {
@@ -71,67 +84,70 @@ pub fn note_played(payload: &Value) {
             .collect::<BTreeSet<_>>(),
       );
       let active = state.config.active_id().map(str::to_owned);
-      for item in current.iter().filter(|item| is_game(item)) {
-         let played = Game {
-            id: field(item, "application_id"),
-            name: field(item, "name"),
-            ..Game::default()
-         };
-         if valid_id(&played.id)
-            && Some(&played.id) != active.as_ref()
-            && remember(&mut state.played, &played)
-         {
-            save_games(PLAYED_KEY, &state.played);
-         }
+      let mut changed = false;
+      for played in current
+         .iter()
+         .filter_map(|item| played_game(item, active.as_deref()))
+      {
+         changed |= remember(&mut state.played, &played);
+      }
+      if changed {
+         save_games(PLAYED_KEY, &state.played);
       }
    });
 }
 
-/// The kinds of session that are this or another Discord client, whose
-/// games aren't a linked console's: this client's own are seen in its
-/// presence updates already.
+/// The `client_info.client` kinds of Discord's own apps. Their games are
+/// left to each app: this one's are seen in its presence updates.
 const CLIENT_SESSIONS: [&str; 3] = ["desktop", "web", "mobile"];
+/// The session that sums up all the others.
+const ALL_SESSIONS: &str = "all";
 
-/// Notes the games the account's other sessions play (a linked console,
-/// whose games never pass through this client's presence updates), from
-/// a `SESSIONS_REPLACE` event's `payload`: a list of sessions, each with its
-/// `client_info` and `activities`. The `"all"` session is everyone's sum,
-/// and client sessions are left out. Gives whether "Games you played"
-/// changed.
+/// Notes the games the account's other sessions play, from a
+/// `SESSIONS_REPLACE` event's `payload` (a list of sessions, each with its
+/// `client_info` and `activities`): any session that isn't the `"all"` sum or
+/// one of Discord's own apps (desktop, web, mobile), such as a linked console,
+/// whose games never pass through this client's presence updates. Only games
+/// that just started move to the front of "Games you played", so two running
+/// at once don't keep swapping places. Gives whether that list changed.
 pub fn note_sessions(payload: &Value) -> bool {
    let sessions = payload.items();
-   log_sessions(&sessions);
    with(|state| {
       let active = state.config.active_id().map(str::to_owned);
-      let mut playing = BTreeSet::new();
-      let mut changed = false;
+      let mut playing = Vec::new();
       for session in &sessions {
          let client = session
             .get("client_info")
             .map_or_default(|info| field(&info, "client"));
-         if field(session, "session_id") == "all" || CLIENT_SESSIONS.contains(&client.as_str()) {
+         if field(session, "session_id") == ALL_SESSIONS
+            || CLIENT_SESSIONS.contains(&client.as_str())
+         {
             continue;
          }
-         let activities = ["activities", "hidden_activities"]
-            .into_iter()
-            .filter_map(|key| session.get(key))
-            .flat_map(|list| list.items());
-         for item in activities.filter(is_game) {
-            let played = Game {
-               id: field(&item, "application_id"),
-               name: clip_name(&field(&item, "name")),
-               ..Game::default()
-            };
-            if !valid_id(&played.id) || Some(&played.id) == active.as_ref() {
-               continue;
-            }
-            playing.insert(played.id.clone());
-            if remember(&mut state.played, &played) {
-               changed = true;
-            }
-         }
+         playing.extend(
+            session
+               .get("activities")
+               .map_or_default(|list| list.items())
+               .iter()
+               .filter_map(|item| played_game(item, active.as_deref())),
+         );
       }
-      state.count_remote(playing);
+      let mut changed = false;
+      for game in playing
+         .iter()
+         .filter(|game| !state.remote.contains(&game.id))
+      {
+         changed |= remember(&mut state.played, game);
+      }
+      write(
+         Level::Debug,
+         &format!(
+            "sessions: {}, games on other devices: {}",
+            sessions.len(),
+            playing.len()
+         ),
+      );
+      state.count_remote(playing.into_iter().map(|game| game.id).collect());
       if changed {
          save_games(PLAYED_KEY, &state.played);
       }
@@ -139,56 +155,6 @@ pub fn note_sessions(payload: &Value) -> bool {
    })
    .unwrap_or(false)
 }
-
-/// Logs what a `SESSIONS_REPLACE` holds, when it differs from the last one:
-/// each session's kind and its games, without its ID. For finding out how a
-/// linked console's games come in.
-fn log_sessions(sessions: &[Value]) {
-   let mut line = String::new();
-   for session in sessions {
-      let info = session.get("client_info");
-      let id = field(session, "session_id");
-      let kind = if id == "all" {
-         "all"
-      } else if id.starts_with("h:") {
-         "headless"
-      } else {
-         "session"
-      };
-      let _ = write!(
-         line,
-         "[{kind} client={} os={} status={}",
-         info.as_ref().map_or_default(|info| field(info, "client")),
-         info.as_ref().map_or_default(|info| field(info, "os")),
-         field(session, "status"),
-      );
-      for key in ["activities", "hidden_activities"] {
-         for item in session.get(key).map_or_default(|list| list.items()) {
-            let _ = write!(
-               line,
-               " {key}:{{type={} name={:?} app={} platform={}}}",
-               item.get("type").and_then(|t| t.integer()).unwrap_or(-1),
-               field(&item, "name"),
-               field(&item, "application_id"),
-               field(&item, "platform"),
-            );
-         }
-      }
-      line.push(']');
-   }
-   let fresh = with(|state| {
-      let fresh = state.remote_logged != line;
-      if fresh {
-         state.remote_logged.clone_from(&line);
-      }
-      fresh
-   })
-   .unwrap_or(false);
-   if fresh {
-      write(Level::Info, &format!("sessions: {line}"));
-   }
-}
-
 /// The presence update `d` with the chosen game in it, or `None` to keep it.
 pub fn rewrite(d: &str) -> Option<String> {
    rewrite_payload(&Value::parse(d)?)

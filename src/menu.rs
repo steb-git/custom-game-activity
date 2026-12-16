@@ -387,7 +387,7 @@ pub fn status_lines(state: &State) -> Vec<StatusLine> {
          if config.keep_timer {
             "Keeps running"
          } else {
-            "Restarts on change"
+            "Restarts each time"
          }
          .to_owned(),
       ),
