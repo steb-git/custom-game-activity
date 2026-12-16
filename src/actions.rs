@@ -567,17 +567,29 @@ pub async fn tick_timer(generation: u64) {
    loop {
       sleep(TIMER_TICK_MS).await;
       let alive = with(|state| {
-         let view = CardView::of(state);
          let page = state
             .page
             .as_ref()
             .filter(|page| page.generation == generation)?;
-         if let Some(timer) = &page.timer {
+         // Kept ticking behind a game's page too (Sunbird doesn't redraw what's
+         // off the page), so it's right the moment the settings show again.
+         if page.timer.is_none() {
+            return Some(());
+         }
+         let view = CardView::of(state);
+         let shown = (view.time(), view.time_color());
+         let page = state.page.as_mut()?;
+         // Only when it reads differently: every change to a shown page
+         // makes Sunbird copy the whole page.
+         if page.drawn_timer.as_ref() != Some(&shown)
+            && let Some(timer) = &page.timer
+         {
             let _ = timer.update(&Component::Text(Text {
-               value: view.time(),
+               value: shown.0.clone(),
                style: TextStyle::Body,
-               color: Some(view.time_color()),
+               color: Some(shown.1),
             }));
+            page.drawn_timer = Some(shown);
          }
          Some(())
       })
@@ -585,6 +597,7 @@ pub async fn tick_timer(generation: u64) {
       if alive.is_none() {
          return;
       }
+      crate::rounded::save_if_due();
    }
 }
 

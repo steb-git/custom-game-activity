@@ -69,8 +69,10 @@ use crate::{
       ui::{
          Component,
          Node,
+         Space,
       },
    },
+   ui::column,
 };
 
 /// Where Sunbird files plugin icons.
@@ -114,6 +116,8 @@ const SAVED_KEY: &str = "roundedPictures";
 /// one file it writes whole on every save (stats and settings too), so it
 /// stays small; the ones shown least lately go first.
 const MAX_SAVED_BYTES: usize = 1024 * 1024;
+/// How often they're written while a menu is open, at most.
+const SAVE_EVERY_MS: u64 = 30 * 1000;
 /// The XBOX Store resizes its pictures: asked for the size they're drawn at,
 /// cropped to it, they fit as they are, with nothing to decode.
 const XBOX_IMAGES: &str = "https://store-images.s-microsoft.com/";
@@ -195,8 +199,10 @@ struct Rounding {
    open:        bool,
    opening:     u64,
    batch:       u64,
-   /// The icons drawn in the warm-up row and not taken out yet, by batch.
-   drawn:       Vec<(u64, Node)>,
+   /// The icons drawn in the warm-up row and not taken out yet, by batch:
+   /// each batch's holder (put in and taken out whole, so Sunbird copies the
+   /// page twice a batch, not twice an icon) and its icons.
+   drawn:       Vec<(u64, Node, Vec<Node>)>,
    /// When each address was last shown (`now()`, ms).
    used:        BTreeMap<String, u64>,
    /// The icon paths filed so far: the Sunbird slots taken.
@@ -205,8 +211,9 @@ struct Rounding {
    /// The saved pictures (`SAVED_KEY`), read on first use: when each was
    /// last shown, and its strips (SVG, width).
    saved:       Option<BTreeMap<String, (u64, Vec<(String, u32)>)>>,
-   /// Whether `saved` changed since it was last written.
+   /// Whether `saved` changed since it was last written, and when it was.
    unsaved:     bool,
+   saved_at:    u64,
 }
 
 thread_local! {
@@ -569,12 +576,12 @@ async fn file() {
          }
          let (done, left): (Vec<_>, Vec<_>) = std::mem::take(&mut rounding.drawn)
             .into_iter()
-            .partition(|(drawn_in, _)| *drawn_in <= batch);
+            .partition(|(drawn_in, ..)| *drawn_in <= batch);
          rounding.drawn = left;
          with(|state| {
             if let Some(page) = state.page.as_ref() {
-               for (_, icon) in &done {
-                  page.warm.remove(icon);
+               for (_, holder, _) in &done {
+                  page.warm.remove(holder);
                }
             }
          });
@@ -584,23 +591,38 @@ async fn file() {
          redraw();
       }
    }
-   // Saved once the batches are in, not only when the menu closes: Discord
-   // may quit with it open.
+   // Saved once the batches are in, not only when the menu closes (Discord
+   // may quit with it open), but at most every `SAVE_EVERY_MS`: it's up to a
+   // megabyte to write out.
    ROUNDING.with_borrow_mut(|rounding| {
       rounding.filer.running = 0;
-      write_saved(rounding);
+      if now().saturating_sub(rounding.saved_at) >= SAVE_EVERY_MS {
+         write_saved(rounding);
+      }
    });
 }
 
 /// Draws every made picture as icons in the open menu's warm-up row, as
 /// batch `batch`.
 fn draw(rounding: &mut Rounding, batch: u64) {
+   if with(|state| state.page.is_some()) != Some(true) {
+      return;
+   }
    let made: Vec<String> = rounding
       .rounds
       .iter()
       .filter(|(_, round)| matches!(round, Round::Made(_)))
       .map(|(key, _)| key.clone())
       .collect();
+   if made.is_empty() {
+      return;
+   }
+   // Filled while it's on no page (which Sunbird doesn't redraw), then put
+   // in the warm-up row once.
+   let Ok(holder) = column(Space::None) else {
+      return;
+   };
+   let mut all = Vec::new();
    for key in made {
       let Some(Round::Made(pieces)) = rounding.rounds.remove(&key) else {
          continue;
@@ -621,44 +643,57 @@ fn draw(rounding: &mut Rounding, batch: u64) {
          rounding.rounds.insert(key, Round::Failed);
          continue;
       };
-      let placed = with(|state| {
-         let page = state.page.as_ref()?;
-         for icon in &icons {
-            page.warm.insert(icon, None);
-         }
-         Some(())
-      })
-      .flatten();
-      if placed.is_none() {
-         // No page to draw in after all: drawn in the next one.
-         rounding.rounds.insert(key, Round::Made(pieces));
-         continue;
+      for icon in &icons {
+         holder.insert(icon, None);
       }
-      rounding
-         .drawn
-         .extend(icons.into_iter().map(|icon| (batch, icon)));
+      all.extend(icons);
       for piece in &pieces {
          rounding.slots.insert(piece.path.clone());
       }
       rounding.rounds.insert(key, Round::Filing(batch, pieces));
    }
+   if all.is_empty() {
+      return;
+   }
+   let placed = with(|state| {
+      let page = state.page.as_ref()?;
+      page.warm.insert(&holder, None);
+      Some(())
+   })
+   .flatten();
+   if placed.is_none() {
+      // No page to draw in after all: drawn in the next one.
+      for round in rounding.rounds.values_mut() {
+         if let Round::Filing(drawn_in, pieces) = round
+            && *drawn_in == batch
+         {
+            *round = Round::Made(std::mem::take(pieces));
+         }
+      }
+      return;
+   }
+   rounding.drawn.push((batch, holder, all));
 }
-
 /// Redraws whatever the menu shows, so its pictures pick up their rounded
-/// copies: the settings' card and recents, and a game's page when one shows.
+/// copies: the settings' card and recents, or a game's page when one shows.
 fn redraw() {
-   refresh_page();
+   // A game's page: only it is redrawn; the settings behind it are when
+   // they show again (`close_details`).
    let viewing = with(|state| {
-      state
-         .page
-         .as_ref()
-         .is_some_and(|page| page.details.is_some())
-   });
-   if viewing == Some(true) {
-      show_details();
+      let page = state.page.as_mut()?;
+      let viewing = page.details.is_some();
+      if viewing {
+         page.settings_stale = true;
+      }
+      Some(viewing)
+   })
+   .flatten();
+   match viewing {
+      Some(true) => show_details(),
+      Some(false) => refresh_page(),
+      None => {},
    }
 }
-
 /// Lets go of photos and pictures that have gone unused, so memory goes to
 /// the ones shown all the time.
 fn sweep(rounding: &mut Rounding, at: u64) {
@@ -732,12 +767,24 @@ fn saved(rounding: &mut Rounding) -> &mut BTreeMap<String, (u64, Vec<(String, u3
    })
 }
 
+/// Writes the saved pictures if they changed and the last write was at least
+/// [`SAVE_EVERY_MS`] ago: called every second while a menu is open, so a
+/// write the filer put off still happens if Discord quits with it open.
+pub fn save_if_due() {
+   ROUNDING.with_borrow_mut(|rounding| {
+      if rounding.unsaved && now().saturating_sub(rounding.saved_at) >= SAVE_EVERY_MS {
+         write_saved(rounding);
+      }
+   });
+}
+
 /// Writes the saved pictures if they changed, the ones shown least lately
 /// dropped first to stay under [`MAX_SAVED_BYTES`].
 fn write_saved(rounding: &mut Rounding) {
    if !std::mem::take(&mut rounding.unsaved) {
       return;
    }
+   rounding.saved_at = now();
    let saved = saved(rounding);
    let mut by_use: Vec<(&String, &(u64, Vec<(String, u32)>))> = saved.iter().collect();
    by_use.sort_by_key(|(_, (used, _))| std::cmp::Reverse(*used));

@@ -324,10 +324,14 @@ pub fn results_box(content: &Node, rows: u32) -> Result<Node, String> {
 
 /// Puts `fresh` in `parent` in place of the child kept in `slot`.
 pub fn swap_child(parent: &Node, slot: &mut Option<Node>, fresh: Node) {
+   // In before the old one goes out, in its place: the page never gets
+   // shorter in between, which would jump a page scrolled down.
    if let Some(old) = slot.take() {
+      parent.insert(&fresh, Some(&old));
       parent.remove(&old);
+   } else {
+      parent.insert(&fresh, None);
    }
-   parent.insert(&fresh, None);
    *slot = Some(fresh);
 }
 

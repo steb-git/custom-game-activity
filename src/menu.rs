@@ -949,6 +949,11 @@ pub fn open(generation: u64) -> Result<(), String> {
          typed_at: 0,
          waiting: false,
          shown: vec![],
+         drawn_status: String::new(),
+         drawn_platform: String::new(),
+         drawn_switches: None,
+         drawn_timer: None,
+         settings_stale: false,
       });
    });
    crate::rounded::page_opened();
@@ -995,24 +1000,31 @@ pub fn refresh_page() {
       };
 
       // Built before the old parts go, so a failure leaves the card as it was.
+      // The new parts go in before the old ones come out, so the page never
+      // gets shorter in between (which would jump a page scrolled down).
       match view.parts() {
          Ok((parts, timer)) => {
+            let first_old = page.parts.first();
+            for part in &parts {
+               page.card.insert(part, first_old);
+            }
             for old in page.parts.drain(..) {
                page.card.remove(&old);
             }
-            for part in &parts {
-               page.card.insert(part, None);
-            }
             page.parts = parts;
             page.timer = timer;
+            page.drawn_timer = None;
          },
          Err(err) => write(Level::Warn, &format!("card: {err}")),
       }
 
-      for (switch, label, on) in [
+      let switches = [
          (&page.enabled_switch, ENABLED_LABEL, enabled),
          (&page.real_switch, REAL_GAMES_LABEL, real_first),
-      ] {
+      ];
+      let unchanged = page.drawn_switches == Some((enabled, real_first));
+      page.drawn_switches = Some((enabled, real_first));
+      for (switch, label, on) in switches.into_iter().filter(|_| !unchanged) {
          let toggle = Component::Toggle(Toggle {
             label: label.to_owned(),
             on,
@@ -1022,22 +1034,36 @@ pub fn refresh_page() {
          }
       }
 
-      if let Ok(fresh) = status_grid(&lines) {
+      // Rebuilt only when what they show changed.
+      let status = lines
+         .iter()
+         .map(|line| format!("{}\u{1}{}\u{1}{:?}", line.label, line.value, line.color))
+         .collect::<Vec<_>>()
+         .join("\u{2}")
+         + "\u{2}"
+         + &platform;
+      if status != page.drawn_status
+         && let Ok(fresh) = status_grid(&lines)
+      {
          swap_child(&page.status, &mut page.status_grid, fresh);
+         page.drawn_status = status;
       }
-      if let Ok(fresh) = platform_grid(&platform) {
+      if platform != page.drawn_platform
+         && let Ok(fresh) = platform_grid(&platform)
+      {
          swap_child(&page.platform_area, &mut page.platform_grid, fresh);
+         page.drawn_platform = platform;
       }
 
-      for old in page.recent.drain(..) {
-         page.recents.remove(&old);
-      }
+      // The new shelves go in before the old ones come out (see the card).
+      let old_recent = std::mem::take(&mut page.recent);
+      let before = old_recent.first();
       page.drawn_recent = recent.iter().map(|(game, _)| game.id.clone()).collect();
       page.drawn_played = played.iter().map(|(game, _)| game.id.clone()).collect();
       if (!recent.is_empty() || !played.is_empty())
          && let Ok(label) = text("RECENTS", TextStyle::Label)
       {
-         page.recents.insert(&label, None);
+         page.recents.insert(&label, before);
          page.recent.push(label);
       }
       for (label, base, games) in [
@@ -1050,8 +1076,11 @@ pub fn refresh_page() {
          let Ok(block) = shelf(label, base, games, grid) else {
             continue;
          };
-         page.recents.insert(&block, None);
+         page.recents.insert(&block, before);
          page.recent.push(block);
+      }
+      for old in &old_recent {
+         page.recents.remove(old);
       }
    });
 }
@@ -2140,11 +2169,15 @@ pub fn show_details() {
       if entering {
          page.root.remove(&page.body);
       }
-      // Before the warm-up area, which stays out of sight at the foot.
+      // In the old view's place (in before it goes out, so the page never
+      // gets shorter in between), or before the warm-up area, which stays out
+      // of sight at the foot.
       if let Some(old) = page.details.take() {
+         page.root.insert(&view, Some(&old));
          page.root.remove(&old);
+      } else {
+         page.root.insert(&view, Some(&page.warm));
       }
-      page.root.insert(&view, Some(&page.warm));
       page.details = Some(view);
       // A Back left in the root must stay its last child.
       if let Some(Footer::InRoot(back)) = &page.footer {
@@ -2168,13 +2201,17 @@ pub fn close_details() {
          page.root.remove(&back);
       }
       let view = page.details.take()?;
+      page.root.insert(&page.body, Some(&view));
       page.root.remove(&view);
-      page.root.insert(&page.body, Some(&page.warm));
-      Some(())
+      Some(std::mem::take(&mut page.settings_stale))
    })
    .flatten();
-   if left.is_some() {
+   if let Some(stale) = left {
       remount(false);
+      // Pictures rounded while the game's page showed.
+      if stale {
+         refresh_page();
+      }
    }
 }
 

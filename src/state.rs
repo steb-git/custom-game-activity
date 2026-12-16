@@ -274,6 +274,16 @@ pub struct Page {
    pub waiting:        bool,
    /// The games the predictions show, by position.
    pub shown:          Vec<Game>,
+   /// What the status grid, platform grid, switches and timer last showed,
+   /// so a refresh that changes nothing there leaves them be: every change to
+   /// a shown page makes Sunbird copy the whole page again.
+   pub drawn_status:   String,
+   pub drawn_platform: String,
+   pub drawn_switches: Option<(bool, bool)>,
+   pub drawn_timer:    Option<(String, u32)>,
+   /// The settings changed (pictures rounded) while a game's page showed:
+   /// redrawn on the way back.
+   pub settings_stale: bool,
 }
 
 /// When the shown game started (`at`, ms), so the elapsed timer keeps counting
