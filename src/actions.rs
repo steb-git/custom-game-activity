@@ -31,6 +31,7 @@ use crate::{
       DETAILS_WIKI,
       DETAILS_XBOX,
       ENABLED,
+      KEEP_TIMER,
       MANUAL_BUTTON,
       MANUAL_INPUT,
       PAGE_OFFSET,
@@ -68,6 +69,7 @@ use crate::{
       ART_POSTER,
       ART_SQUARE,
       ENABLED_KEY,
+      KEEP_TIMER_KEY,
       MANUAL_KEY,
       PLATFORM_KEY,
       PLAYED_KEY,
@@ -453,6 +455,10 @@ fn set_platform(at: usize) {
       if changed {
          state.config.box_art = box_art_by_default(value);
          state.count_platform();
+         // Unless it's kept running, the timer starts over with the badge.
+         if !state.config.keep_timer {
+            state.started = Started::default();
+         }
       }
       changed.then_some(state.config.box_art)
    })
@@ -466,6 +472,22 @@ fn set_platform(at: usize) {
    preview_active("");
 }
 
+/// The "Keep the timer running" switch: on, the current start is saved so a
+/// Discord restart picks it up; off, the saved one goes, so the next restart
+/// or badge change starts the timer over.
+fn set_keep_timer(on: bool) {
+   with(|state| {
+      state.config.keep_timer = on;
+      if on {
+         state.started.save();
+      } else {
+         Started::default().save();
+      }
+   });
+   save_bool(KEEP_TIMER_KEY, on);
+   refresh_page();
+}
+
 /// The switch on the menu and the one in settings both land here. Sunbird
 /// keeps showing what the settings switch was last set to there, so after a
 /// flip on the menu the two can disagree until the settings one is touched.
@@ -476,6 +498,7 @@ pub fn set_enabled(on: bool) {
       // starts over instead of counting the time it was off.
       if !on {
          state.started = Started::default();
+         state.started.save();
          state.announce = true;
       }
    });
@@ -611,6 +634,11 @@ pub async fn handle(tag: u32, event: Event) {
       (ENABLED, Event::Toggled(on)) => {
          set_enabled(on);
          true
+      },
+      (KEEP_TIMER, Event::Toggled(on)) => {
+         set_keep_timer(on);
+         // Nothing friends see changes until the next start.
+         false
       },
       (REAL_GAMES, Event::Toggled(on)) => {
          with(|state| state.config.real_first = on);

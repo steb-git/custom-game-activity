@@ -188,6 +188,12 @@ impl Plugin for CustomGameActivity {
    )]
    async fn init() -> Result<(), String> {
       let config = Config::load();
+      // A start kept from before, if the timer is to keep running.
+      let started = if config.keep_timer {
+         Started::load()
+      } else {
+         Started::default()
+      };
       let hook = intercept(PRESENCE_HOOK, PRESENCE_UPDATE)
          .map_err(|err| format!("presence hook refused: {err:?}"))?;
       // A Discord build without the event refuses it: only console games
@@ -209,7 +215,7 @@ impl Plugin for CustomGameActivity {
          config,
          search: Search::default(),
          looked_up: Game::default(),
-         started: Started::default(),
+         started,
          recent,
          played: load_games(PLAYED_KEY),
          portraits: BTreeMap::new(),

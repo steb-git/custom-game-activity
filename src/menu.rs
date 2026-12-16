@@ -208,7 +208,8 @@ pub const MANUAL_BUTTON: u32 = 6;
 pub const TITLE_INPUT: u32 = 7;
 pub const TITLE_BUTTON: u32 = 8;
 pub const REAL_GAMES: u32 = 9;
-// 10 is free.
+/// The "Keep the timer running" switch.
+pub const KEEP_TIMER: u32 = 10;
 /// The account bar button that opens the menu.
 pub const ACCOUNT_BUTTON: u32 = 11;
 /// The recents' Grid / List switch, or its two buttons where Discord has no
@@ -438,6 +439,7 @@ fn platform_grid(platform: &str) -> Result<Node, String> {
 
 const ENABLED_LABEL: &str = "Show my custom game";
 const REAL_GAMES_LABEL: &str = "Let real games take over";
+const KEEP_TIMER_LABEL: &str = "Keep the timer running";
 
 // ---------------------------------------------------------------------------
 // Settings: the switch, and the way into the menu
@@ -752,6 +754,7 @@ struct MenuSnapshot {
    platform:   String,
    title:      String,
    real_first: bool,
+   keep_timer: bool,
    grid:       bool,
    posters:    bool,
    box_art:    bool,
@@ -768,6 +771,7 @@ impl MenuSnapshot {
          platform:   config.platform.clone(),
          title:      config.title.clone(),
          real_first: config.real_first,
+         keep_timer: config.keep_timer,
          grid:       state.grid,
          posters:    state.posters,
          box_art:    config.box_art,
@@ -872,6 +876,15 @@ pub fn open(generation: u64) -> Result<(), String> {
       "When Discord detects a game you're actually playing, show that instead.",
    )?;
    body.insert(&block, None);
+   let (block, timer_switch) = switch_block(
+      KEEP_TIMER,
+      KEEP_TIMER_LABEL,
+      menu.keep_timer,
+      // Two lines: page text doesn't wrap by itself.
+      "On: the elapsed time keeps counting when you change the badge or restart Discord.\nOff: it \
+       starts over each time.",
+   )?;
+   body.insert(&block, None);
    body.insert(&node(STATIC, &Component::Divider)?, None);
 
    // About, then where it works at the very foot
@@ -901,6 +914,7 @@ pub fn open(generation: u64) -> Result<(), String> {
          status_grid: Some(top.status_grid),
          enabled_switch: top.enabled_switch,
          real_switch,
+         timer_switch,
          drawn_recent: vec![],
          drawn_played: vec![],
          title_draft: menu.title,
@@ -927,7 +941,11 @@ pub fn refresh_page() {
    with(|state| {
       let view = CardView::of(state);
       let lines = status_lines(state);
-      let (enabled, real_first) = (state.config.enabled, state.config.real_first);
+      let (enabled, real_first, keep_timer) = (
+         state.config.enabled,
+         state.config.real_first,
+         state.config.keep_timer,
+      );
       let platform = state.config.platform.clone();
       let recent = state
          .recent
@@ -969,6 +987,7 @@ pub fn refresh_page() {
       for (switch, label, on) in [
          (&page.enabled_switch, ENABLED_LABEL, enabled),
          (&page.real_switch, REAL_GAMES_LABEL, real_first),
+         (&page.timer_switch, KEEP_TIMER_LABEL, keep_timer),
       ] {
          let toggle = Component::Toggle(Toggle {
             label: label.to_owned(),

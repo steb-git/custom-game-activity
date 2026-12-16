@@ -243,6 +243,9 @@ pub fn rewrite_payload(payload: &Value) -> Option<String> {
             id: active.clone(),
             at: now(),
          };
+         if config.keep_timer {
+            state.started.save();
+         }
       }
 
       let mut activity = format!(

@@ -67,6 +67,12 @@ pub const COUNT_EVERY_MS: u32 = 60_000;
 pub const PLATFORM_KEY: &str = "platform";
 pub const TITLE_KEY: &str = "title";
 pub const REAL_FIRST_KEY: &str = "realGamesFirst";
+/// Whether the elapsed timer keeps running through badge changes and
+/// Discord restarts.
+pub const KEEP_TIMER_KEY: &str = "keepTimer";
+/// When the shown game started, as `<id>:<ms>`, kept while [`KEEP_TIMER_KEY`]
+/// is on.
+pub const TIMER_KEY: &str = "timerStart";
 pub const RECENT_KEY: &str = "recentCustom";
 pub const PLAYED_KEY: &str = "recentPlayed";
 /// [`VIEW_GRID`] or [`VIEW_LIST`].
@@ -101,6 +107,10 @@ impl Game {
 }
 
 /// What the user chose, saved in storage.
+#[expect(
+   clippy::struct_excessive_bools,
+   reason = "independent switches the user sets, not a state machine"
+)]
 pub struct Config {
    pub enabled:    bool,
    pub searched:   Game,
@@ -108,6 +118,9 @@ pub struct Config {
    pub platform:   String,
    pub title:      String,
    pub real_first: bool,
+   /// The elapsed timer keeps running through badge changes and Discord
+   /// restarts (`true`), or starts over on each.
+   pub keep_timer: bool,
    /// The activity shows the store box art (`true`) or the game's icon.
    pub box_art:    bool,
 }
@@ -137,6 +150,9 @@ impl Config {
          real_first: read(REAL_FIRST_KEY)
             .and_then(|v| v.boolean())
             .unwrap_or(false),
+         keep_timer: read(KEEP_TIMER_KEY)
+            .and_then(|v| v.boolean())
+            .unwrap_or(true),
          box_art,
       }
    }
@@ -235,6 +251,7 @@ pub struct Page {
    /// The menu's two switches, redrawn with their value on every refresh.
    pub enabled_switch: Node,
    pub real_switch:    Node,
+   pub timer_switch:   Node,
    pub parts:          Vec<Node>,
    pub timer:          Option<Node>,
    pub predictions:    Node,
@@ -260,6 +277,31 @@ pub struct Page {
 pub struct Started {
    pub id: String,
    pub at: u64,
+}
+
+impl Started {
+   /// The start saved under [`TIMER_KEY`], if there's a valid one.
+   pub fn load() -> Self {
+      read_text(TIMER_KEY)
+         .and_then(|text| {
+            let (id, at) = text.split_once(':')?;
+            Some(Self {
+               id: id.to_owned(),
+               at: at.parse().ok()?,
+            })
+         })
+         .filter(|started| valid_id(&started.id) && started.at > 0)
+         .unwrap_or_default()
+   }
+
+   /// Saves it under [`TIMER_KEY`], or deletes that when there's no start.
+   pub fn save(&self) {
+      if self.id.is_empty() {
+         storage::delete(TIMER_KEY);
+      } else {
+         save_text(TIMER_KEY, &format!("{}:{}", self.id, self.at));
+      }
+   }
 }
 
 #[expect(
