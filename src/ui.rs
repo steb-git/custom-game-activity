@@ -429,6 +429,12 @@ fn toggle(tag: u32, label: &str, on: bool) -> Result<Node, String> {
    )
 }
 
+/// A picture kept as it is, never rounded: for art with its own shape, like
+/// a game's icon or its logo.
+pub fn square_picture(url: String, width: u32, height: u32) -> Result<Node, String> {
+   node(STATIC, &Component::Image(Image { url, width, height }))
+}
+
 pub fn picture(url: String, width: u32, height: u32) -> Result<Node, String> {
    // EXPERIMENT: the rounded copy once it's filed.
    let url = crate::rounded::source(&url, width, height);

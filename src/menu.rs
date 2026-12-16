@@ -190,6 +190,7 @@ use crate::{
       rule,
       section,
       spacer,
+      square_picture,
       swap_child,
       switch_block,
       text,
@@ -1477,7 +1478,8 @@ fn details_info(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), 
       .and_then(|details| details.logo.clone())
       .and_then(|(url, w, h)| logo_size(w, h).map(|(w, h)| (url, w, h)))
    {
-      info.insert(&picture(url, w, h)?, None);
+      // The logo keeps its own shape.
+      info.insert(&square_picture(url, w, h)?, None);
       heights.push(h);
    }
    // Narrower when the STEAM or XBOX badge goes beside it.
@@ -1804,7 +1806,8 @@ fn glance_pane(game: &Game, details: &DetailsState<'_>) -> Result<(Node, u32), S
          &spacer((GLANCE_PANE * PIECE_PX - GLANCE_ICON) / 2 - PANE_PAD, 0)?,
          None,
       );
-      centred.insert(&picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
+      // The game's icon keeps its own design.
+      centred.insert(&square_picture(icon, GLANCE_ICON, GLANCE_ICON)?, None);
       glance.insert(&centred, None);
       heights.push(GLANCE_ICON);
    }

@@ -22,6 +22,11 @@ use crate::{
       refresh_page,
    },
    proto::to_base64,
+   state::with,
+   stores::{
+      MEDIA_PROXY,
+      external_asset,
+   },
    sunbird::plugin::{
       host::{
          defer,
@@ -186,6 +191,47 @@ async fn file_ready() {
 
 /// The photo at `url` in an SVG of `width` x `height` with rounded corners.
 async fn rounded_svg(url: &str, width: u32, height: u32) -> Result<String, String> {
+   let mut bytes = download(url).await?;
+   // Too big to fit: the same picture at the size it's shown, as a JPEG.
+   if bytes.len() > MAX_PHOTO_BYTES {
+      let small = smaller(url, width, height)
+         .await
+         .ok_or_else(|| format!("{} bytes, too big, and no smaller copy", bytes.len()))?;
+      bytes = download(&small).await?;
+      if bytes.len() > MAX_PHOTO_BYTES {
+         return Err(format!("{} bytes even made smaller", bytes.len()));
+      }
+   }
+   build_svg(&bytes, width, height)
+}
+
+/// The address of a smaller copy of `url` at `width` x `height`: the XBOX
+/// Store resizes its own pictures; anything else goes through Discord's media
+/// proxy, once Discord has taken it as an external asset of the game shown.
+async fn smaller(url: &str, width: u32, height: u32) -> Option<String> {
+   if url.contains("store-images.s-microsoft.com") {
+      let base = url.split('?').next()?;
+      return Some(format!("{base}?w={width}&h={height}&q=70&mode=crop"));
+   }
+   let app = with(|state| {
+      state
+         .page
+         .as_ref()
+         .and_then(|page| page.viewing.as_ref())
+         .map(|(_, game)| game.id.clone())
+         .or_else(|| state.config.active_id().map(str::to_owned))
+   })
+   .flatten()?;
+   let key = external_asset(&app, url).await?;
+   let path = key.strip_prefix("mp:")?;
+   let joiner = if path.contains('?') { '&' } else { '?' };
+   Some(format!(
+      "{MEDIA_PROXY}{path}{joiner}width={width}&height={height}&format=jpeg"
+   ))
+}
+
+/// The bytes at `url`.
+async fn download(url: &str) -> Result<Vec<u8>, String> {
    let response = fetch(Request {
       method:  Method::Get,
       url:     url.to_owned(),
@@ -197,11 +243,12 @@ async fn rounded_svg(url: &str, width: u32, height: u32) -> Result<String, Strin
    if response.status >= 400 {
       return Err(format!("HTTP {}", response.status));
    }
-   let bytes = response.body;
-   if bytes.len() > MAX_PHOTO_BYTES {
-      return Err(format!("{} bytes, too big for an icon", bytes.len()));
-   }
-   let mime = image_type(&bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
+   Ok(response.body)
+}
+
+/// `bytes` (a photo) in an SVG of `width` x `height` with rounded corners.
+fn build_svg(bytes: &[u8], width: u32, height: u32) -> Result<String, String> {
+   let mime = image_type(bytes).ok_or("not a PNG, JPEG, GIF or WebP")?;
    let radius = (width.min(height) / 10).clamp(4, 16);
    // Drawn at twice the size, so it stays sharp on a high-density screen.
    let svg = format!(
@@ -219,7 +266,7 @@ async fn rounded_svg(url: &str, width: u32, height: u32) -> Result<String, Strin
       h2 = height * 2,
       r = radius,
       mime = mime,
-      data = to_base64(&bytes),
+      data = to_base64(bytes),
    );
    if svg.len() > MAX_SVG_BYTES {
       return Err(format!(

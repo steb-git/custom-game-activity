@@ -899,7 +899,7 @@ pub async fn fetch_portraits() {
 
 /// Discord's image proxy, which serves a picture Discord has taken at any
 /// size.
-const MEDIA_PROXY: &str = "https://media.discordapp.net/";
+pub const MEDIA_PROXY: &str = "https://media.discordapp.net/";
 /// The size Steam's posters are shown at: the Xbox Store posters' 160x240
 /// (twice the tile's 80x120), where Steam's own are 300x450.
 const SMALL_POSTER: &str = "width=160&height=240";
@@ -1124,7 +1124,7 @@ async fn fetch_xbox(skus: &[String]) -> Result<(), String> {
 
 /// Has Discord take `url` as an external asset of application `app`, so an
 /// activity can show it: activities only take `mp:` keys, not plain URLs.
-async fn external_asset(app: &str, url: &str) -> Option<String> {
+pub async fn external_asset(app: &str, url: &str) -> Option<String> {
    let response = api_send(ApiWrite {
       method: WriteMethod::Post,
       path:   format!("/applications/{app}/external-assets"),
