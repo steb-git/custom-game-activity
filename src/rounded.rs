@@ -17,7 +17,10 @@ use std::{
 
 use crate::{
    DEFER_ROUND,
-   menu::refresh_page,
+   menu::{
+      STATIC,
+      refresh_page,
+   },
    proto::to_base64,
    sunbird::plugin::{
       host::{
@@ -39,7 +42,6 @@ use crate::{
          Node,
       },
    },
-   menu::STATIC,
 };
 
 /// Where Sunbird files plugin icons.
@@ -223,7 +225,21 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
       [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
       [0xFF, 0xD8, ..] => Some("image/jpeg"),
       [b'G', b'I', b'F', ..] => Some("image/gif"),
-      [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+      [
+         b'R',
+         b'I',
+         b'F',
+         b'F',
+         _,
+         _,
+         _,
+         _,
+         b'W',
+         b'E',
+         b'B',
+         b'P',
+         ..,
+      ] => Some("image/webp"),
       _ => None,
    }
 }

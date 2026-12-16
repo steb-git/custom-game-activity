@@ -252,8 +252,8 @@ pub const DETAILS_COMMUNITY: u32 = 900;
 pub const DETAILS_WIKI: u32 = 901;
 pub const DETAILS_TRAILER: u32 = 902;
 /// The menu's title over its settings, and over a game's page.
-const SETTINGS_TITLE: &str = "Custom Game Activity · Settings";
-const GAME_PAGE_TITLE: &str = "Custom Game Activity · Game Page";
+const SETTINGS_TITLE: &str = "Custom Game Activity (Experimental) · Settings";
+const GAME_PAGE_TITLE: &str = "Custom Game Activity (Experimental) · Game Page";
 /// How many games a grid row holds.
 const GRID_COLUMNS: u8 = 5;
 /// Text, icons and rows nothing listens to.

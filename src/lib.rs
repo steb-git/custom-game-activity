@@ -121,7 +121,7 @@ use crate::{
 // Text shown to the user
 // ---------------------------------------------------------------------------
 
-const PAGE_TITLE: &str = "Custom Game Activity";
+const PAGE_TITLE: &str = "Custom Game Activity (Experimental)";
 /// The manual way, for when the automatic status switch can't be done.
 const MANUAL_APPLY: &str = "Set your status to Idle once to show it.";
 const BAD_ID: &str = "That doesn't look like a Game ID. It should be 17 to 20 digits.";
@@ -179,7 +179,7 @@ const SESSIONS_REPLACE: &str = "SESSIONS_REPLACE";
 #[sunbird_sdk::plugin(
    grants: [gateway, gateway_send, http, discord_read, discord_write],
    platform: "desktop",
-   description: "Show any game as your Playing status, with game search, console badges and \
+   description: "EXPERIMENTAL rounded photos build. Show any game as your Playing status, with game search, console badges and \
                  custom titles",
    version: "2.3.3",
    author: "the_steb",
