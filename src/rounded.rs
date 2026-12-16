@@ -36,6 +36,7 @@ use crate::{
    fit::{
       Strip,
       rounded,
+      sharpness,
    },
    layout::PIECE_PX,
    menu::{
@@ -74,6 +75,7 @@ use crate::{
 
 /// Where Sunbird files plugin icons.
 const ICON_PREFIX: &str = "sunbird/icons/";
+
 /// The corners' radius, the menu's frames' own: their corner piece is a
 /// quarter circle of 12 in a 24-unit box drawn [`PIECE_PX`] wide.
 const RADIUS_PX: u32 = PIECE_PX / 2;
@@ -119,6 +121,9 @@ const XBOX_IMAGES: &str = "https://store-images.s-microsoft.com/";
 /// How to draw a picture: its address, or its rounded strips' filed paths
 /// and widths, side by side.
 pub enum Shown {
+   /// Nothing yet, at the picture's size: for the moment before even its
+   /// placeholder is filed.
+   Blank,
    Url(String),
    Strips(Vec<(String, u32)>),
 }
@@ -222,7 +227,13 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
    let sized;
    let url = if url.starts_with(XBOX_IMAGES) {
       let base = url.split('?').next().unwrap_or(url);
-      sized = format!("{base}?w={width}&h={height}&q=85&mode=crop");
+      // At twice the size for a small picture, like the ones made here.
+      let sharp = sharpness(width, height);
+      sized = format!(
+         "{base}?w={}&h={}&q=85&mode=crop",
+         width * sharp,
+         height * sharp
+      );
       sized.as_str()
    } else {
       url
@@ -233,8 +244,11 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
       let at = now();
       rounding.used.insert(url.to_owned(), at);
       sweep(rounding, at);
-      if let Some(Round::Filed(strips)) = rounding.rounds.get(&key) {
-         return Some(strips.clone());
+      match rounding.rounds.get(&key) {
+         Some(Round::Filed(strips)) => return Some(strips.clone()),
+         // Can't be rounded: shown as it is.
+         Some(Round::Failed) => return Some(Vec::new()),
+         _ => {},
       }
       if !rounding.rounds.contains_key(&key) {
          // Saved from an earlier run: only filed again.
@@ -250,9 +264,10 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
                   }
                })
                .collect();
-            rounding.rounds.insert(key, Round::Made(pieces));
-            return None;
+            rounding.rounds.insert(key.clone(), Round::Made(pieces));
          }
+      }
+      if !rounding.rounds.contains_key(&key) {
          let round = match rounding.photos.get(url) {
             None => {
                rounding.photos.insert(url.to_owned(), Photo::Loading);
@@ -267,16 +282,57 @@ pub fn source(url: &str, width: u32, height: u32, icon: bool) -> Shown {
             Some(Photo::Loading) => Round::Waiting,
             Some(Photo::Failed) => Round::Failed,
          };
+         let failed = matches!(round, Round::Failed);
          rounding.rounds.insert(key, round);
+         if failed {
+            return Some(Vec::new());
+         }
       }
-      None
+      // On its way: its placeholder meanwhile, so the square photo never
+      // shows.
+      placeholder(rounding, width, height)
    });
-   filed.map_or_else(
-      || {
-         kick();
-         Shown::Url(asked.to_owned())
+   kick();
+   match filed {
+      Some(strips) if !strips.is_empty() => Shown::Strips(strips),
+      // Not filed yet, even the placeholder: nothing, at its size.
+      None => Shown::Blank,
+      Some(_) => Shown::Url(asked.to_owned()),
+   }
+}
+
+/// The filed placeholder for a `width` x `height` picture, or `None` (it's
+/// made, to be filed with the next batch).
+fn placeholder(rounding: &mut Rounding, width: u32, height: u32) -> Option<Vec<(String, u32)>> {
+   let key = format!("{width}x{height}:h:");
+   match rounding.rounds.get(&key) {
+      Some(Round::Filed(strips)) => Some(strips.clone()),
+      Some(_) => None,
+      None => {
+         let svg = placeholder_svg(width, height);
+         let piece = Piece {
+            path: filed_path(&svg),
+            svg,
+            width,
+         };
+         rounding.rounds.insert(key, Round::Made(vec![piece]));
+         None
       },
-      Shown::Strips,
+   }
+}
+
+/// A placeholder: a faint grey box with the photos' rounded corners.
+fn placeholder_svg(width: u32, height: u32) -> String {
+   let radius = RADIUS_PX.min(width / 2).min(height / 2);
+   format!(
+      concat!(
+         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" "#,
+         r#"viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" rx="{r}" "#,
+         r##"fill="#80848E" fill-opacity="0.18"/></svg>"##
+      ),
+      w = width,
+      h = height,
+      r = radius,
    )
 }
 
@@ -504,7 +560,10 @@ async fn file() {
             let at = now();
             let saved = saved(rounding);
             for (key, svgs) in keep {
-               saved.insert(key, (at, svgs));
+               // Placeholders are made again in no time.
+               if url_of(&key) != Some("") {
+                  saved.insert(key, (at, svgs));
+               }
             }
             rounding.unsaved = true;
          }

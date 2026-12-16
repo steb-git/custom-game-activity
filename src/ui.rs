@@ -459,6 +459,7 @@ pub fn icon_picture(url: String, width: u32, height: u32) -> Result<Node, String
 /// side for a big photo; `icon`: only if it's a full square.
 fn rounded_picture(url: String, width: u32, height: u32, icon: bool) -> Result<Node, String> {
    match crate::rounded::source(&url, width, height, icon) {
+      crate::rounded::Shown::Blank => spacer(width, height),
       crate::rounded::Shown::Url(url) => {
          node(STATIC, &Component::Image(Image { url, width, height }))
       },

@@ -31,6 +31,10 @@ const MAX_JPEG_BYTES: usize = (MAX_SVG_BYTES - SVG_OVERHEAD) / 4 * 3;
 const MAX_STRIPS: u32 = 4;
 /// The JPEG qualities tried, best first.
 const QUALITIES: [u8; 4] = [88, 80, 70, 60];
+/// The most pixels a picture is made at twice its drawn size: a 300x300
+/// icon, a 240x360 poster, a 344x160 banner, under it; the game page's
+/// 910x294 banner over.
+const SHARP_PIXELS: u64 = 400_000;
 /// The most pixels a photo may have to be decoded: Steam's 3840x1240 hero
 /// art is well under it, and a bigger one would take too much memory and
 /// time (Sunbird stops a plugin that runs 5 s of CPU at a stretch).
@@ -87,23 +91,26 @@ pub fn rounded(
          return Ok(vec![Strip { svg, width }]);
       }
    }
-   let (raw, channels, from_w, from_h) = decode(bytes, mime, width, height)?;
+   let sharp = sharpness(width, height);
+   let (raw, channels, from_w, from_h) = decode(bytes, mime, width * sharp, height * sharp)?;
    if icon && !corners_solid(&raw, channels, from_w, from_h) {
       return Err("an icon with see-through corners".to_owned());
    }
    let pixels = to_rgb(&raw, channels);
    drop(raw);
-   let fitted = fill(&pixels, from_w, from_h, width, height)?;
+   let scale = sharpness(width, height);
+   let (pixels_w, pixels_h) = (width * scale, height * scale);
+   let fitted = fill(&pixels, from_w, from_h, pixels_w, pixels_h)?;
    drop(pixels);
    for quality in QUALITIES {
       // As many strips as the whole photo's JPEG needs, a strip's share of
       // it each (strips come out a little bigger: each has its own headers).
-      let whole = encode(&fitted, width, height, quality)?.len();
+      let whole = encode(&fitted, pixels_w, pixels_h, quality)?.len();
       let fewest = u32::try_from(whole.div_ceil(MAX_JPEG_BYTES))
          .unwrap_or(u32::MAX)
          .max(1);
       for strips in fewest..=MAX_STRIPS {
-         if let Some(made) = cut(&fitted, width, height, radius, strips, quality)? {
+         if let Some(made) = cut(&fitted, width, height, scale, radius, strips, quality)? {
             return Ok(made);
          }
       }
@@ -111,12 +118,26 @@ pub fn rounded(
    Err(format!("{width}x{height} doesn't fit {MAX_STRIPS} SVGs"))
 }
 
-/// `pixels` (RGB, `width` x `height`) cut into `strips` strips, each a
-/// rounded SVG, or `None` when one of them is too big.
+/// How many pixels a picture gets per pixel it's drawn at: twice for a small
+/// one (posters, banners, icons), sharp on a HiDPI screen and smoother on any;
+/// once for a big one (the game page's banner), which twice would cut into
+/// more strips, each one more of Sunbird's icon slots.
+pub const fn sharpness(width: u32, height: u32) -> u32 {
+   if width as u64 * height as u64 * 4 <= SHARP_PIXELS {
+      2
+   } else {
+      1
+   }
+}
+
+/// `pixels` (RGB, `width` x `height` drawn, `scale` times that in pixels)
+/// cut into `strips` strips, each a rounded SVG, or `None` when one of them is
+/// too big.
 fn cut(
    pixels: &[u8],
    width: u32,
    height: u32,
+   scale: u32,
    radius: u32,
    strips: u32,
    quality: u8,
@@ -134,12 +155,14 @@ fn cut(
       if strip_w == 0 {
          return Ok(None);
       }
-      let mut part = Vec::with_capacity((strip_w * height * 3) as usize);
-      for y in 0..height {
-         let row = ((y * width + left) * 3) as usize;
-         part.extend_from_slice(&pixels[row..row + (strip_w * 3) as usize]);
+      // The strip's pixels: its drawn columns, `scale` times over.
+      let (part_w, part_h, from) = (strip_w * scale, height * scale, left * scale);
+      let mut part = Vec::with_capacity((part_w * part_h * 3) as usize);
+      for y in 0..part_h {
+         let row = ((y * width * scale + from) * 3) as usize;
+         part.extend_from_slice(&pixels[row..row + (part_w * 3) as usize]);
       }
-      let jpeg = encode(&part, strip_w, height, quality)?;
+      let jpeg = encode(&part, part_w, part_h, quality)?;
       if jpeg.len() > MAX_JPEG_BYTES {
          return Ok(None);
       }
