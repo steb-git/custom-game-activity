@@ -37,6 +37,7 @@ use crate::{
       valid_id,
    },
    sunbird::plugin::{
+      gateway::Subscription,
       gateway_send::SendHook,
       host::now,
       json::Value,
@@ -309,6 +310,13 @@ pub struct State {
    /// after start only notes the games already running, so a restart
    /// doesn't count them again.
    pub detected_seeded:   bool,
+   /// The same as `detected`, for the games the account's other sessions
+   /// play (a linked console), from `SESSIONS_REPLACE`.
+   pub remote:            BTreeSet<String>,
+   pub remote_seeded:     bool,
+   /// What the last `SESSIONS_REPLACE` was logged as, so an unchanged one
+   /// isn't logged again.
+   pub remote_logged:     String,
    /// The game friends see as the custom game right now, if any, and when
    /// its showing time was last counted (ms).
    pub showing:           Option<String>,
@@ -316,6 +324,8 @@ pub struct State {
    pub page:              Option<Page>,
    pub pages:             u64,
    pub _send_hook:        Option<SendHook>,
+   /// The `SESSIONS_REPLACE` subscription, if this Discord build has it.
+   pub _sessions_hook:    Option<Subscription>,
    /// The last presence update (`d`) the client sent, as it sent it.
    pub client_d:          String,
    /// What went out in its place (the same text when it was kept).
@@ -555,6 +565,30 @@ impl State {
          counted = true;
       }
       self.detected = detected;
+      if counted {
+         save_stats(&self.stats);
+      }
+   }
+
+   /// [`State::count_played`] for the games the account's other sessions
+   /// play, kept apart so neither source wipes the other's last set. A game
+   /// this client already counted as playing isn't counted again.
+   pub fn count_remote(&mut self, playing: BTreeSet<String>) {
+      if !self.remote_seeded {
+         self.remote_seeded = true;
+         self.remote = playing;
+         return;
+      }
+      let mut counted = false;
+      for id in playing.difference(&self.remote) {
+         if self.detected.contains(id) {
+            continue;
+         }
+         let stats = self.stats.entry(id.clone()).or_default();
+         stats.played = stats.played.saturating_add(1);
+         counted = true;
+      }
+      self.remote = playing;
       if counted {
          save_stats(&self.stats);
       }

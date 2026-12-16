@@ -386,10 +386,11 @@ pub fn heading_px(label: &str) -> u32 {
 }
 
 /// How far a dialog's title may run, in pixels. Measured on a Large dialog
-/// (960px): the title starts 40px in and the close button's X 930px in;
-/// 872 ends it about 912px in, by the X with a little room, as a title that
-/// runs over is cut with "…", hiding its end.
-pub const DIALOG_TITLE_PX: u32 = 872;
+/// (960px): the title starts 40px in and the close button's X 930px in.
+/// 848 ends it about 888px in: [`title_px`] is an estimate, and a title that
+/// runs over wraps onto a second line (seen with "Red Dead Redemption 2" at
+/// 872), so it keeps a word's worth of room.
+pub const DIALOG_TITLE_PX: u32 = 848;
 /// About how wide `title` is drawn as a dialog's title, in pixels: its text
 /// (Discord's 20px semibold against body text's 13.5px) and its no-break
 /// spaces. Measured: "Custom Game Activity · Game Page" 307 (reckoned 309),
@@ -408,7 +409,11 @@ pub fn title_px(title: &str) -> u32 {
 }
 /// `left` and `right` on one title line, `right` pushed toward its right end
 /// with no-break spaces, as long as the line stays within `width` pixels.
+/// Every space becomes a no-break one, so a title that still runs over can't
+/// wrap a word onto a second line.
 pub fn spread_title(left: &str, right: &str, width: u32) -> String {
+   let left = left.replace(' ', "\u{a0}");
+   let right = right.replace(' ', "\u{a0}");
    let mut gap = String::from("\u{a0}\u{a0}");
    while title_px(&format!("{left}{gap}\u{a0}{right}")) <= width {
       gap.push('\u{a0}');
@@ -685,13 +690,24 @@ mod tests {
       let px = title_px(&title);
       // Within a space or so of the width, never past it.
       assert!(px <= DIALOG_TITLE_PX && px > DIALOG_TITLE_PX - 8, "{px}");
-      assert!(title.starts_with("Custom Game Activity · Game Page\u{a0}\u{a0}"));
+      assert!(
+         title.starts_with("Custom\u{a0}Game\u{a0}Activity\u{a0}·\u{a0}Game\u{a0}Page\u{a0}\u{a0}")
+      );
       assert!(title.ends_with("\u{a0}Balatro"));
+      // Nothing left to wrap at.
+      let rdr2 = spread_title(
+         "Custom Game Activity · Game Page",
+         "Red Dead Redemption 2",
+         DIALOG_TITLE_PX,
+      );
+      assert!(!rdr2.contains(' '));
+      assert!(rdr2.ends_with("Red\u{a0}Dead\u{a0}Redemption\u{a0}2"));
+      assert!(title_px(&rdr2) <= DIALOG_TITLE_PX);
       // A name too long to spread keeps two spaces before it.
       let long = "A".repeat(200);
       assert_eq!(
          spread_title("Game Page", &long, DIALOG_TITLE_PX),
-         format!("Game Page\u{a0}\u{a0}{long}")
+         format!("Game\u{a0}Page\u{a0}\u{a0}{long}")
       );
    }
    #[test]
