@@ -2,7 +2,7 @@
 
 <p align=center>A Discord Phoenix plugin that lets you show any game as your <b>"Playing"</b> status on Discord Phoenix.</p>
 
-<img width="972" height="941" alt="image" src="https://github.com/user-attachments/assets/a1c2afe8-1282-4796-ba4a-48a4155e361b" />
+<img width="974" height="943" alt="image" src="https://github.com/user-attachments/assets/88efc2a7-df7d-47b8-9eaf-27f79c4ca5dc" />
 
 
  <p align=center><i>This is a plugin that covers GAME RPC queries, requires Discord Phoenix, Sunbird to be installed.*</i></p>
@@ -22,16 +22,8 @@
 
 Every recent game now has its own **Game Details** page, right inside the menu. Press **View Game Page** under a game in your recents and you get something like a store page: the game's banner, poster and logo, its genres, developer, publisher, release date and description, a few store facts at a glance, screenshots, and quick links to its store pages, Steam Community, PCGamingWiki and trailers. It also shows **your stats** for that game: how often you've played it, how often you've set it, how long it's been shown as your status, and which badge you set it with most.
 
-<!-- 📸 SCREENSHOT A · Game Details, top half.
-     Show: a Steam game with a wordmark logo (e.g. Left 4 Dead 2 or Balatro): the banner,
-     the poster with "Load custom game activity" / "Remove from recent" under it, the logo,
-     name, STEAM pill, genre pills, facts, description, and the "At a glance" pane with the icon. -->
+<img width="975" height="948" alt="image" src="https://github.com/user-attachments/assets/119c9227-9bc7-4208-92ec-d62e0fb6cd42" />
 
-<!-- 📸 SCREENSHOT B · Game Details, bottom half.
-     Show: the four stat panes (Times played, Times set as your game, Shown as your status,
-     Platform set most) beside the Links pane, then the Screenshots row and the blurple
-     "Back to custom game activity settings" button. Ideally a game you've used a few times,
-     so the stats have numbers and pills like "TOP GAME". -->
 
 ## What's new in 2.0 (Rust edition)
 
@@ -99,7 +91,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ### 🕘 **Your recent games, one click away**
 
-<img width="937" height="662" alt="image" src="https://github.com/user-attachments/assets/805d4319-8eed-4136-8dba-3bb618168d0f" />
+<img width="946" height="749" alt="image" src="https://github.com/user-attachments/assets/ddb82276-2ee8-40f5-a21b-9cc902c3be86" />
 
   Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**, including games you play on a linked console (PlayStation or XBOX) while Discord is open. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it; for games on neither, like PlayStation exclusives, Discord's own cover, or a gray placeholder when there's none). 
   
@@ -118,11 +110,9 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
   Details come from Steam first, then the XBOX Store, then Discord. Games that aren't on either store (PlayStation exclusives, for example) still get a page, with what Discord knows about them: its cover where the poster goes, or a gray placeholder if it has none.
 
-<!-- 📸 SCREENSHOT C · The "View Game Page" button.
-     Show: a recents tile (Grid layout) with Load / Remove and the "View Game Page" button under them. -->
+<img width="975" height="948" alt="image" src="https://github.com/user-attachments/assets/119c9227-9bc7-4208-92ec-d62e0fb6cd42" />
+<img width="975" height="946" alt="image" src="https://github.com/user-attachments/assets/67c64ad0-e4d9-4c11-af7d-be3c274de43a" />
 
-<!-- 📸 SCREENSHOT D · Links pane (optional close-up).
-     Show: the Links pane with the Steam / XBOX logos beside each button. -->
 
 ### 📊 **Your stats for each game**
 
