@@ -93,7 +93,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 <img width="946" height="749" alt="image" src="https://github.com/user-attachments/assets/ddb82276-2ee8-40f5-a21b-9cc902c3be86" />
 
-  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**, including games you play on a linked console (PlayStation or XBOX) while Discord is open. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it; for games on neither, like PlayStation exclusives, Discord's own cover, or a gray placeholder when there's none). 
+  Every game you set is kept under **Your custom games**, and the games Discord sees you actually playing are kept under **Games you played**. **Load** brings one back instantly, **Remove** clears it out. Show them as a **Grid** or a **List**, with Discord's **Square** icons or tall **Poster** art (from the Xbox Store, or Steam when the Xbox Store doesn't have it; for games on neither, like PlayStation exclusives, Discord's own cover, or a gray placeholder when there's none). 
   
   Each game gets the art of its standard edition, not an Ultimate edition or a DLC pack.
 
@@ -186,7 +186,7 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
    Then make sure **Show my custom game** is switched on in the plugin's settings.
 > [!NOTE]
-> Sunbird will ask you to allow five permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
+> Sunbird will ask you to allow four permissions. See [What it asks for](#what-it-asks-for) for what each one is used for.
 
 ### 2. **Pick your game**
    - Click the joystick button in your account bar (or press **Open menu** in the plugin's settings) to open the menu.
@@ -219,11 +219,10 @@ If you'd rather stay on the original JavaScript version, it's still here as [`cu
 
 ## What it asks for
 
-When you install it, Sunbird lists five permissions. Here's what each one is for:
+When you install it, Sunbird lists four permissions. Here's what each one is for:
 
 | Permission | Why the plugin needs it |
 |---|---|
-| **Gateway events** | Listens to one event only, Discord's list of your account's sessions (`SESSIONS_REPLACE`), so games you play on another device, such as a linked PlayStation or XBOX, show up under **Games you played** and in your stats. No other event is read, and the message cache Sunbird includes with this permission is never touched. |
 | **Gateway send** | Adds your chosen game to the status update Discord sends, and keeps your usual status in it while a change is being shown. This is the heart of the plugin. |
 | **HTTP** | Loads Discord's public list of games for the search, the Xbox Store's box art and posters, and Steam's posters for games the Xbox Store doesn't have. For a game's details page, it also loads the game's public store details from Steam (`store.steampowered.com`, `api.steampowered.com`) and the XBOX Store, its logo from Steam's CDN, and, for newer Steam games whose logo Steam only names in its app info, that app info from the public mirror `api.steamcmd.net`. |
 | **Discord read** | Reads which status you picked (Online, Idle, Do Not Disturb or Invisible) from your settings (`/users/@me/settings-proto/1`), so the plugin can put it back after showing a change. Nothing else is read. Sunbird always asks for it together with Discord write. |
@@ -279,7 +278,7 @@ To run the unit tests (search, protobuf and the other parts that don't call Sunb
 ## Privacy notice
 No personal data is collected or stored. 
 
-The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play (here or on a linked console), your per-game stats (how often each was played, set and shown, and with which badge), when your shown game's timer started, and your plugin settings, all kept locally on your device. 
+The only things saved are your selected game (its ID, name and icon), your recent games, the games Discord saw you play, your per-game stats (how often each was played, set and shown, and with which badge), when your shown game's timer started, and your plugin settings, all kept locally on your device. 
 
 Game info comes from Discord's public game list, box art and posters from the Xbox Store's public catalog, and other posters from Steam's public store data; a game's details page also asks Steam, the XBOX Store and `api.steamcmd.net` about that game. None of those requests include anything about you. The links on a details page open in your browser only when you press them. With a console badge, the box art's address is also sent to Discord so your activity can show it, and each recent game's Steam poster address is sent to Discord once, so the menu can load a smaller copy. 
 

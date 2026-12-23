@@ -40,7 +40,6 @@ use crate::{
       valid_id,
    },
    sunbird::plugin::{
-      gateway::Subscription,
       gateway_send::SendHook,
       host::now,
       json::Value,
@@ -394,10 +393,6 @@ pub struct State {
    /// after start only notes the games already running, so a restart
    /// doesn't count them again.
    pub detected_seeded:   bool,
-   /// The same as `detected`, for the games the account's other sessions
-   /// play (a linked console), from `SESSIONS_REPLACE`.
-   pub remote:            BTreeSet<String>,
-   pub remote_seeded:     bool,
    /// The game friends see as the custom game right now, if any, and when
    /// its showing time was last counted (ms).
    pub showing:           Option<String>,
@@ -405,8 +400,6 @@ pub struct State {
    pub page:              Option<Page>,
    pub pages:             u64,
    pub _send_hook:        Option<SendHook>,
-   /// The `SESSIONS_REPLACE` subscription, if this Discord build has it.
-   pub _sessions_hook:    Option<Subscription>,
    /// The last presence update (`d`) the client sent, as it sent it.
    pub client_d:          String,
    /// What went out in its place (the same text when it was kept).
@@ -694,27 +687,11 @@ impl State {
    /// start only notes the games already running.
    pub fn count_played(&mut self, detected: BTreeSet<String>) {
       if self.detected_seeded {
-         let started: Vec<String> = newly_started(&self.detected, &detected, &self.remote)
-            .cloned()
-            .collect();
+         let started: Vec<String> = newly_started(&self.detected, &detected).cloned().collect();
          self.count_started(started);
       }
       self.detected_seeded = true;
       self.detected = detected;
-   }
-
-   /// [`State::count_played`] for the games the account's other sessions
-   /// play, kept apart so neither source wipes the other's last set. A game
-   /// counted from either source isn't counted again from the other.
-   pub fn count_remote(&mut self, playing: BTreeSet<String>) {
-      if self.remote_seeded {
-         let started: Vec<String> = newly_started(&self.remote, &playing, &self.detected)
-            .cloned()
-            .collect();
-         self.count_started(started);
-      }
-      self.remote_seeded = true;
-      self.remote = playing;
    }
 
    /// One more play for each game in `started`.

@@ -28,10 +28,6 @@ use crate::{
          sleep,
       },
       json::Value,
-      log::{
-         Level,
-         write,
-      },
    },
 };
 
@@ -97,64 +93,6 @@ pub fn note_played(payload: &Value) {
    });
 }
 
-/// The `client_info.client` kinds of Discord's own apps. Their games are
-/// left to each app: this one's are seen in its presence updates.
-const CLIENT_SESSIONS: [&str; 3] = ["desktop", "web", "mobile"];
-/// The session that sums up all the others.
-const ALL_SESSIONS: &str = "all";
-
-/// Notes the games the account's other sessions play, from a
-/// `SESSIONS_REPLACE` event's `payload` (a list of sessions, each with its
-/// `client_info` and `activities`): any session that isn't the `"all"` sum or
-/// one of Discord's own apps (desktop, web, mobile), such as a linked console,
-/// whose games never pass through this client's presence updates. Only games
-/// that just started move to the front of "Games you played", so two running
-/// at once don't keep swapping places. Gives whether that list changed.
-pub fn note_sessions(payload: &Value) -> bool {
-   let sessions = payload.items();
-   with(|state| {
-      let active = state.config.active_id().map(str::to_owned);
-      let mut playing = Vec::new();
-      for session in &sessions {
-         let client = session
-            .get("client_info")
-            .map_or_default(|info| field(&info, "client"));
-         if field(session, "session_id") == ALL_SESSIONS
-            || CLIENT_SESSIONS.contains(&client.as_str())
-         {
-            continue;
-         }
-         playing.extend(
-            session
-               .get("activities")
-               .map_or_default(|list| list.items())
-               .iter()
-               .filter_map(|item| played_game(item, active.as_deref())),
-         );
-      }
-      let mut changed = false;
-      for game in playing
-         .iter()
-         .filter(|game| !state.remote.contains(&game.id))
-      {
-         changed |= remember(&mut state.played, game);
-      }
-      write(
-         Level::Debug,
-         &format!(
-            "sessions: {}, games on other devices: {}",
-            sessions.len(),
-            playing.len()
-         ),
-      );
-      state.count_remote(playing.into_iter().map(|game| game.id).collect());
-      if changed {
-         save_games(PLAYED_KEY, &state.played);
-      }
-      changed
-   })
-   .unwrap_or(false)
-}
 /// The presence update `d` with the chosen game in it, or `None` to keep it.
 pub fn rewrite(d: &str) -> Option<String> {
    rewrite_payload(&Value::parse(d)?)

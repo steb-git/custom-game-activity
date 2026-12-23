@@ -69,7 +69,6 @@ use crate::{
       keep_counting,
       keep_status,
       note_played,
-      note_sessions,
       rewrite_payload,
    },
    state::{
@@ -100,11 +99,6 @@ use crate::{
       shrink_posters,
    },
    sunbird::plugin::{
-      gateway::{
-         Filter,
-         Payload,
-         subscribe,
-      },
       gateway_send::intercept,
       host::defer,
       json::Value,
@@ -169,22 +163,17 @@ pub const DEFER_CLEARED: u32 = 8;
 const PRESENCE_UPDATE: u32 = 3;
 /// The tag of the hook on them (the plugin's only send hook).
 const PRESENCE_HOOK: u32 = 0;
-/// The tag of the subscription to the account's sessions (the plugin's only
-/// subscription): their games include a linked console's.
-const SESSIONS_HOOK: u32 = 1;
-/// The event listing the account's sessions and what each plays.
-const SESSIONS_REPLACE: &str = "SESSIONS_REPLACE";
 
 // The macro takes literals only: the description is `ABOUT_TEXT` without its
 // full stop, the author is `AUTHOR`, and the version must match Cargo.toml's
 // (the About line shows that one).
 #[cfg(not(test))]
 #[sunbird_sdk::plugin(
-   grants: [gateway, gateway_send, http, discord_read, discord_write],
+   grants: [gateway_send, http, discord_read, discord_write],
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and \
                  custom titles",
-   version: "2.4.1",
+   version: "2.4.2",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
@@ -202,17 +191,6 @@ impl Plugin for CustomGameActivity {
       };
       let hook = intercept(PRESENCE_HOOK, PRESENCE_UPDATE)
          .map_err(|err| format!("presence hook refused: {err:?}"))?;
-      // The account's sessions, for the games played on its other devices,
-      // such as a linked console. A Discord build without the event refuses
-      // it, and only those games are missed.
-      let any = Filter {
-         channel: None,
-         guild:   None,
-         author:  None,
-      };
-      let sessions_hook = subscribe(SESSIONS_HOOK, SESSIONS_REPLACE, any)
-         .inspect_err(|err| write(Level::Warn, &format!("sessions hook refused: {err:?}")))
-         .ok();
       define_settings(&config);
       let mut recent = load_games(RECENT_KEY);
       if recent.is_empty() && !config.searched.id.is_empty() {
@@ -240,14 +218,11 @@ impl Plugin for CustomGameActivity {
          stats: load_stats(),
          detected: BTreeSet::new(),
          detected_seeded: false,
-         remote: BTreeSet::new(),
-         remote_seeded: false,
          showing: None,
          stats_tick: 0,
          page: None,
          pages: 0,
          _send_hook: Some(hook),
-         _sessions_hook: sessions_hook,
          client_d: String::new(),
          sent: String::new(),
          frames: 0,
@@ -308,17 +283,6 @@ impl Plugin for CustomGameActivity {
 
    async fn ui_event(tag: u32, event: Event, _place: Place) {
       handle(tag, event).await;
-   }
-
-   #[expect(
-      clippy::unused_async_trait_impl,
-      reason = "the trait's handler is async; the posters' lookup waits for DEFER_POSTERS"
-   )]
-   async fn gateway_event(tag: u32, payload: &Payload) {
-      if tag == SESSIONS_HOOK && note_sessions(&payload.json()) {
-         // A new game in the recents: its poster, then a redraw.
-         defer(DEFER_POSTERS, 0);
-      }
    }
 
    fn gateway_send(_tag: u32, op: u32, d: String) -> Verdict {

@@ -210,15 +210,13 @@ pub fn best_listing<'a>(
       .min_by_key(|listing| listing_score(name, listing))
 }
 
-/// The games in `now` that weren't in `last` (the previous set from the same
-/// source) or already counted from `elsewhere` (the other source): the ones
-/// that just started, each to be counted as played once.
+/// The games in `now` that weren't in `last` (the previous set): the ones that
+/// just started, each to be counted as played once.
 pub fn newly_started<'a>(
    last: &'a BTreeSet<String>,
    now: &'a BTreeSet<String>,
-   elsewhere: &'a BTreeSet<String>,
 ) -> impl Iterator<Item = &'a String> {
-   now.difference(last).filter(|id| !elsewhere.contains(*id))
+   now.difference(last)
 }
 
 #[cfg(test)]
@@ -231,17 +229,15 @@ mod tests {
 
    #[test]
    fn only_games_that_just_started_count() {
-      let started = |last, now, elsewhere| {
-         newly_started(&ids(last), &ids(now), &ids(elsewhere))
+      let started = |last, now| {
+         newly_started(&ids(last), &ids(now))
             .cloned()
             .collect::<Vec<_>>()
       };
       // A new game counts; one still running doesn't.
-      assert_eq!(started(&["a"], &["a", "b"], &[]), ["b"]);
-      // Already counted from the other source: not again, in either order.
-      assert_eq!(started(&[], &["b"], &["b"]), Vec::<String>::new());
+      assert_eq!(started(&["a"], &["a", "b"]), ["b"]);
       // Stopped games aren't counted either.
-      assert_eq!(started(&["a"], &[], &[]), Vec::<String>::new());
+      assert_eq!(started(&["a"], &[]), Vec::<String>::new());
    }
    fn listing(title: &str, game: bool, art: &str) -> Listing {
       Listing {
