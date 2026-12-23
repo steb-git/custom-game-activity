@@ -733,7 +733,7 @@ const DATA_SOURCES: &str =
 /// short line each (a long one runs off the page).
 fn support_lines() -> Result<Node, String> {
    let lines = column(Space::Xs)?;
-   let tested = format!("Tested on Sunbird v0.8.2 and Discord {TESTED_DISCORD}.");
+   let tested = format!("Tested on Sunbird v0.8.7 and Discord {TESTED_DISCORD}.");
    for (path, note) in [
       (MONITOR, WORKS_ON),
       (INFO, tested.as_str()),

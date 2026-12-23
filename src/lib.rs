@@ -136,7 +136,7 @@ const REPO: &str = "github.com/steb-git/custom-game-activity";
 /// Where the plugin works, one short line (a long one runs off the page).
 const WORKS_ON: &str = "Works on Windows, macOS & Linux. Not on Android or iOS yet.";
 /// The Discord build the plugin was last tested on.
-const TESTED_DISCORD: &str = "v2.0.100825";
+const TESTED_DISCORD: &str = "v2.0.101652";
 
 // ---------------------------------------------------------------------------
 // Plugin
@@ -184,7 +184,7 @@ const SESSIONS_REPLACE: &str = "SESSIONS_REPLACE";
    platform: "desktop",
    description: "Show any game as your Playing status, with game search, console badges and \
                  custom titles",
-   version: "2.4.0",
+   version: "2.4.1",
    author: "the_steb",
 )]
 impl Plugin for CustomGameActivity {
