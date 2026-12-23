@@ -31,6 +31,7 @@ use crate::{
          Input,
          InputStyle,
          Node,
+         Scroll,
          Space,
          Stack,
          Text,
@@ -70,6 +71,24 @@ pub fn row(gap: Space) -> Result<Node, String> {
          wrap: false,
       }),
    )
+}
+
+/// `content`, a column about to go in a row, held to at least its content's
+/// width. Since v0.8.5 Sunbird lets a column shrink to nothing, so those in a
+/// row all end up equally wide, whatever they hold (frames, tiles and panes
+/// slide out of line). A one-column scroll area without a height is still
+/// laid out as columns were before: the full width, never narrower than
+/// what's in it. On older versions it changes nothing.
+pub fn firm(content: &Node) -> Result<Node, String> {
+   let holder = node(
+      STATIC,
+      &Component::Scroll(Scroll {
+         max_height: None,
+         columns:    1,
+      }),
+   )?;
+   holder.insert(content, None);
+   Ok(holder)
 }
 
 /// An invisible box that holds a width or height open.
@@ -188,7 +207,7 @@ pub fn hrule(width: u32, paint: Paint) -> Result<Node, String> {
    Ok(rule)
 }
 
-/// A gapless vertical line about `height` pixels tall.
+/// A gapless vertical line about `height` pixels tall, for a row.
 pub fn rule(height: u32, paint: Paint) -> Result<Node, String> {
    rule_of(Piece::Down, height, paint)
 }
@@ -198,7 +217,7 @@ fn rule_of(piece: Piece, height: u32, paint: Paint) -> Result<Node, String> {
    for _ in 0..(height / PIECE_PX).max(2) {
       rule.insert(&frame_piece(piece, paint)?, None);
    }
-   Ok(rule)
+   firm(&rule)
 }
 
 /// `content` inside a rounded box `wide` x `tall` pieces ([`PIECE_PX`]
@@ -223,12 +242,12 @@ pub fn framed(
    // its sides).
    inner.insert(&spacer(across * PIECE_PX, 1)?, None);
    inner.insert(content, None);
-   middle.insert(&inner, None);
+   middle.insert(&firm(&inner)?, None);
    middle.insert(&rule(tall * PIECE_PX, paint)?, None);
    frame.insert(&middle, None);
    frame.insert(&frame_edge(BOTTOM_LEFT, across, BOTTOM_RIGHT, paint)?, None);
    let fit = row(Space::None)?;
-   fit.insert(&frame, None);
+   fit.insert(&firm(&frame)?, None);
    let place = aligned_column(Space::None, align)?;
    place.insert(&fit, None);
    Ok(place)
@@ -283,13 +302,13 @@ pub fn framed_split_aligned(
       // (the row doesn't stretch what's between its lines).
       inner.insert(&spacer(width * PIECE_PX, 1)?, None);
       inner.insert(content, None);
-      middle.insert(&inner, None);
+      middle.insert(&firm(&inner)?, None);
       middle.insert(&rule(tall * PIECE_PX, paint)?, None);
    }
    frame.insert(&middle, None);
    frame.insert(&edge(BOTTOM_LEFT_FLUSH, Piece::TeeUp, BOTTOM_RIGHT)?, None);
    let fit = row(Space::None)?;
-   fit.insert(&frame, None);
+   fit.insert(&firm(&frame)?, None);
    let place = aligned_column(Space::None, Align::Start)?;
    place.insert(&fit, None);
    Ok(place)
@@ -344,11 +363,11 @@ pub fn unstretched(content: &Node) -> Result<Node, String> {
    Ok(holder)
 }
 
-/// A pane of the top frame: its content, `pad` past the piece on its left.
+/// A frame's pane: its content (a column), `pad` past the piece on its left.
 pub fn pane(content: &Node, pad: u32) -> Result<Node, String> {
    let padded = row(Space::None)?;
    padded.insert(&spacer(pad, 0)?, None);
-   padded.insert(content, None);
+   padded.insert(&firm(content)?, None);
    Ok(padded)
 }
 

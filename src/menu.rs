@@ -182,6 +182,7 @@ use crate::{
       colored,
       column,
       field_row,
+      firm,
       frame_piece,
       framed,
       framed_split,
@@ -422,7 +423,7 @@ fn status_grid(lines: &[StatusLine]) -> Result<Node, String> {
       name.insert(&node(STATIC, &Component::Icon(line.icon.clone()))?, None);
       name.insert(&text(line.label, TextStyle::Muted)?, None);
       name_cell.insert(&name, None);
-      cells.insert(&name_cell, None);
+      cells.insert(&firm(&name_cell)?, None);
       cells.insert(&frame_piece(Piece::Down, Paint::Faint)?, None);
       cells.insert(&spacer(6, 0)?, None);
       cells.insert(&colored(&line.value, TextStyle::Body, line.color)?, None);
@@ -459,7 +460,7 @@ fn platform_grid(platform: &str) -> Result<Node, String> {
          )?,
          None,
       );
-      line.insert(&cell, None);
+      line.insert(&firm(&cell)?, None);
    }
    Ok(line)
 }
@@ -628,7 +629,7 @@ impl CardView {
             None,
          );
       }
-      body.insert(&info, None);
+      body.insert(&firm(&info)?, None);
 
       let tags = row(Space::Sm)?;
       if let Some(name) = platform_name(&self.platform) {
@@ -656,7 +657,7 @@ fn frame_titles() -> Result<Node, String> {
       None,
    );
    first.insert(&live_title, None);
-   titles.insert(&first, None);
+   titles.insert(&firm(&first)?, None);
    titles.insert(&text("Status Details", TextStyle::Heading)?, None);
    unstretched(&titles)
 }
@@ -1293,9 +1294,9 @@ fn tile(
    };
    if second.is_empty() {
       let line = row(Space::None)?;
-      line.insert(&blank_lines()?, None);
+      line.insert(&firm(&blank_lines()?)?, None);
       line.insert(&text(&first, TextStyle::Body)?, None);
-      line.insert(&blank_lines()?, None);
+      line.insert(&firm(&blank_lines()?)?, None);
       name.insert(&line, None);
    } else {
       name.insert(&text(&first, TextStyle::Body)?, None);
@@ -1333,19 +1334,19 @@ fn grid_of(tiles: &[Node], height: u32) -> Result<Node, String> {
    for (at, tile) in tiles.iter().enumerate() {
       let cell = column(Space::None)?;
       let line = row(Space::Sm)?;
-      line.insert(tile, None);
+      line.insert(&firm(tile)?, None);
       let last_in_row = at % columns == columns - 1 || at + 1 == tiles.len();
       if !last_in_row {
          line.insert(&rule(height, Paint::Faint)?, None);
       }
       cell.insert(&line, None);
-      grid.insert(&cell, None);
+      grid.insert(&firm(&cell)?, None);
    }
    // As wide as a tile, so a group with fewer games keeps the same columns.
    for _ in 0..filler {
       let cell = column(Space::None)?;
       cell.insert(&spacer(TILE_W, 0)?, None);
-      grid.insert(&cell, None);
+      grid.insert(&firm(&cell)?, None);
    }
    Ok(grid)
 }
@@ -1438,12 +1439,12 @@ fn shelf(
             } else {
                cell.insert(&picture(url.clone(), PREDICTION_ART, PREDICTION_ART)?, None);
             }
-            line.insert(&cell, None);
+            line.insert(&firm(&cell)?, None);
          }
          let info = column(Space::Xs)?;
          info.insert(&text(game.display_name(), TextStyle::Body)?, None);
          info.insert(&text(&format!("ID {}", game.id), TextStyle::Muted)?, None);
-         line.insert(&info, None);
+         line.insert(&firm(&info)?, None);
          line.insert(&load(at)?, None);
          line.insert(&remove(at)?, None);
          line.insert(&page(at)?, None);
@@ -1534,8 +1535,8 @@ fn facts_grid(details: &Details) -> Result<Option<(Node, u32)>, String> {
       labels.insert(&colored(label, TextStyle::Body, Some(GREY))?, None);
       values.insert(&text(&wrap(value, FACT_PX, 1), TextStyle::Body)?, None);
    }
-   grid.insert(&labels, None);
-   grid.insert(&values, None);
+   grid.insert(&firm(&labels)?, None);
+   grid.insert(&firm(&values)?, None);
    let line = lines_px(1, BODY_LINE);
    Ok(Some((grid, stacked(&vec![line; facts.len()], GAP_XS))))
 }
@@ -2433,7 +2434,9 @@ pub fn results_block(shown: &[Game], chosen: &str) -> Result<Node, String> {
          chip.insert(
             &node(
                PREDICT_BASE + at,
-               &button_component(name, None, ButtonStyle::Pill, picked),
+               // Not `Pill`: newer Sunbirds draw that as their own rounded
+               // shape, a little shorter than Discord's buttons.
+               &button_component(name, None, ButtonStyle::Secondary, picked),
             )?,
             None,
          );
